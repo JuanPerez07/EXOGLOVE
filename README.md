@@ -69,3 +69,16 @@ Se recomienda crear un entorno virtual e instalar las dependencias desde [requir
    ```bash
    python3 -m venv exoglove_env
    source exoglove_env/bin/activate
+      ```
+2. Instalar dependencias:
+   ```bash
+   pip install -r requirements.txt
+   ```
+3. Ejecutar los módulos según la tarea:
+   - control del sistema: scripts en [control/](control/)
+   - visión: scripts en [vision/](vision/)
+   - firmware: cargar los archivos en [arduino_nano/](arduino_nano/)
+
+## Notas
+
+Este repositorio funciona como una base de desarrollo para el prototipo Exoglove, abarcando tanto el software de control como los componentes de percepción y validación del sistema
