@@ -1,0 +1,96 @@
+name: test noraxon recorder
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "control/noraxon_register.py"
+      - "control/tests/**"
+      - ".github/workflows/test-noraxon-recorder.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.10"  # same as the 'exoglove' conda environment
+  TEST_REQUIREMENTS: control/tests/requirements.txt
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      python-version: ${{ steps.python.outputs.python-version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        id: python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Create virtual environment from the test requirements
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -r "$TEST_REQUIREMENTS"
+          .venv/bin/python -m pip check
+
+      - name: Compile and import the register
+        working-directory: control
+        run: |
+          ../.venv/bin/python -m py_compile noraxon_register.py
+          ../.venv/bin/python -c "import noraxon_register as nr; print('noraxon_register OK ->', nr.NoraxonRegister().url)"
+
+      - name: Package virtual environment
+        run: tar -czf venv.tar.gz .venv  # tar keeps the venv symlinks and permissions
+
+      - name: Upload virtual environment
+        uses: actions/upload-artifact@v7
+        with:
+          name: noraxon-venv
+          path: venv.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+
+  test:
+    name: test
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ needs.build.outputs.python-version }}  # exact version the venv was built with
+
+      - name: Download virtual environment
+        uses: actions/download-artifact@v8
+        with:
+          name: noraxon-venv
+
+      - name: Restore virtual environment
+        run: |
+          tar -xzf venv.tar.gz
+          .venv/bin/python --version
+
+      - name: Run tests
+        run: .venv/bin/python -m pytest control/tests -v -p no:cacheprovider --junitxml=noraxon-test-report.xml
+
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: noraxon-test-report
+          path: noraxon-test-report.xml
+          retention-days: 14
+          if-no-files-found: ignore

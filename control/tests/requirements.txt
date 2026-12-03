@@ -1,0 +1,11 @@
+# Test dependencies of the Noraxon register (control/tests).
+# Kept apart from the project requirements.txt: the tests only exercise
+# noraxon_register.py, so they need neither the ODrive/BLE/GPIO packages
+# nor their system libraries.
+#
+#   python -m venv .venv
+#   .venv/bin/pip install -r control/tests/requirements.txt
+#   .venv/bin/python -m pytest control/tests
+#
+requests==2.34.2  # runtime dependency of noraxon_register.py
+pytest==9.2.0
