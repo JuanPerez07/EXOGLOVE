@@ -56,6 +56,11 @@ def _sanitize_file_name(value):
     return value or "session"
 
 
+def _is_int(value):
+    """True for JSON integers (bool is excluded although it subclasses int)."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 class NoraxonRegister:
     """
     Records the Noraxon EMG channels between start() and stop().
@@ -178,21 +183,31 @@ class NoraxonRegister:
         """Fetches one batch of Noraxon data: {"channels": [{"index", "sampleindex", "samples"}]}."""
         response = http.get(self.url, timeout=HTTP_TIMEOUT)
         response.raise_for_status()
-        return response.json().get("channels") or []
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise ValueError("unexpected Noraxon payload: expected a JSON object")
+        channels = payload.get("channels") or []
+        if not isinstance(channels, list):
+            raise ValueError("unexpected Noraxon payload: 'channels' is not a list")
+        return channels
 
     def _process_channels(self, channels, receipt_timestamp_us):
         """Keeps only the EMG channels of the configured sensors and writes them as batches."""
         for channel in channels:
-            samples = channel.get("samples") if channel else None
-            if not samples:
+            if not isinstance(channel, dict):
                 continue
+            samples = channel.get("samples")
+            channel_index = channel.get("index")
+            first_index = channel.get("sampleindex", 0)
+            if (not samples or not isinstance(samples, list)
+                    or not _is_int(channel_index) or not _is_int(first_index)):
+                continue  # malformed or empty channel
 
-            sensor_index, relative_index = divmod(channel.get("index", -1), CHANNELS_PER_SENSOR)
+            sensor_index, relative_index = divmod(channel_index, CHANNELS_PER_SENSOR)
             if relative_index != 0 or sensor_index not in self.emg_sensors:
                 continue
 
             # Drop samples already stored (overlapping fragments), as NoraxonScalarBatchExtractor
-            first_index = channel.get("sampleindex", 0)
             last_stored = self._last_source_index.get(sensor_index)
             if last_stored is not None and first_index <= last_stored:
                 skip = last_stored - first_index + 1

@@ -177,3 +177,31 @@ El SQL necesario en la base de datos (restricción única, permisos y política 
 - Solo se usa HTTP sin cifrar, como en el gateway. Conviene que la Raspberry Pi y el PC de MR4 estén en una red de laboratorio de confianza.
 - Si cambia la frecuencia de muestreo en MR4, hay que actualizar `EMG_FREQUENCY_HZ`, porque de ella dependen los tiempos en µs.
 - `receiptTimestampUnixUs` es la hora de llegada a la Raspberry Pi, no la de adquisición. Para sincronizar con precisión, usar `firstSampleTimeUs` junto con una marca o trigger común (sección 10 del protocolo).
+
+## Tests
+
+La carpeta [tests/](tests/) contiene 98 tests de pytest que no necesitan el Noraxon real: `conftest.py` levanta un servidor HTTP local que imita el stream de MR4.
+
+Las dependencias de los tests están en [tests/requirements.txt](tests/requirements.txt) (`requests` y `pytest`), separadas del `requirements.txt` del proyecto, para no tener que instalar los paquetes de ODrive, BLE y GPIO para ejecutarlos.
+
+```bash
+conda activate exoglove
+pip install -r control/tests/requirements.txt
+python -m pytest control/tests        # desde la raíz del repositorio
+```
+
+Si ROS está cargado en la terminal, su `PYTHONPATH` hace que pytest cargue un plugin de ROS que falla al importarse. En ese caso, ejecutar con `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest control/tests`.
+
+| Archivo | Qué comprueba |
+| --- | --- |
+| `test_noraxon_processing.py` | Sin red ni hilos: reloj de muestras y redondeo, nombres de archivo, constructor, filtrado de canales, descarte de solapes, división en registros de 4000 muestras, plantilla `emg_raw_batch` v3 y validación de respuestas mal formadas. |
+| `test_noraxon_recording.py` | Contra el Noraxon simulado: sesión completa, volcado a disco durante la grabación, hilo propio, `start()` sin bloqueo, `stop()` acotado aunque Noraxon no responda, llamadas simultáneas a `start()`/`stop()`, caídas y recuperación de la conexión, respuestas corruptas, disco lleno y no sobrescribir sesiones existentes. |
+
+### Integración continua
+
+El workflow [test noraxon recorder](../.github/workflows/test-noraxon-recorder.yml) ejecuta los tests en GitHub Actions. Se lanza solo con los pull requests hacia `main` que modifiquen `control/noraxon_register.py`, `control/tests/` o el propio workflow. Se vuelve a ejecutar con cada nuevo commit en la rama del pull request.
+
+| Job | Qué hace |
+| --- | --- |
+| `build` | Crea un entorno virtual con Python 3.10 a partir de `control/tests/requirements.txt`, comprueba que las dependencias son compatibles (`pip check`), compila e importa `noraxon_register.py` y sube el entorno como artifact. |
+| `test` | Se ejecuta solo si `build` termina bien. Restaura ese mismo entorno, ejecuta pytest y publica el informe `noraxon-test-report` (JUnit XML), que se conserva 14 días. |
