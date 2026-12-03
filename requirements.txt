@@ -16,3 +16,4 @@ matplotlib
 numpy
 odrive
 opencv-python
+requests

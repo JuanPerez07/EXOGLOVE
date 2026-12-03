@@ -1,5 +1,6 @@
 import time
 import json
+import argparse
 import threading
 import queue
 import tkinter as tk
@@ -9,6 +10,8 @@ import odrive
 from odrive.enums import *
 from bluezero import peripheral, adapter, device
 from relay_ctrl import RelayControl # to supply power to the ODrive board
+from noraxon_register import NoraxonRegister, NORAXON_DEFAULT_IP, NORAXON_DEFAULT_PORT # EMG recording
+from supabase_trigger import SupabaseIngest # cloud ingestion of the saved EMG sessions
 # --- Configuration Constants ---
 MASTER_NAME = 'NanoESP32_BLE'
 UART_SERVICE_UUID = "6E400001-B5A3-F393-E0A9-E50E24DCCA9E"
@@ -40,7 +43,7 @@ MOTOR_STATUS = {
 # Main Application Class
 # -----------------------------------------------------------------------------
 class ExogloveApp:
-    def __init__(self, root):
+    def __init__(self, root, noraxon_ip=NORAXON_DEFAULT_IP, noraxon_port=NORAXON_DEFAULT_PORT):
         self.root = root
         self.root.title("Exoglove ODrive Controller")
         self.root.geometry(INTERFACE_SIZE)
@@ -73,7 +76,11 @@ class ExogloveApp:
         self.axis1_status = "INITIALIZING"
         self.axis0_indicator = None
         self.axis1_indicator = None
-        
+
+        # --- Noraxon EMG register & cloud ingestion ---
+        self.emg_register = NoraxonRegister(noraxon_ip, noraxon_port, status_callback=self.update_gui_status)
+        self.cloud_ingest = SupabaseIngest(status_callback=self.update_gui_status)
+
         # --- Build the GUI ---
         self._build_gui()
 
@@ -146,7 +153,55 @@ class ExogloveApp:
         # Setpoint Value Label for Axis1
         self.value_label_axis1 = ttk.Label(main_frame, text=f"Current value = {self.dynamic_setpoint_axis1.get():.2f}", font=("Arial", FONT_SIZE["sp_value"]))
         self.value_label_axis1.pack(pady=5)
-    
+
+        # ========== Noraxon EMG register ==========
+        emg_frame = ttk.Frame(main_frame)
+        emg_frame.pack(pady=(30, 0))
+        self.start_emg_button = ttk.Button(emg_frame, text="Start EMG recording", command=self.start_emg_recording)
+        self.start_emg_button.pack(side=tk.LEFT, padx=10)
+        self.stop_emg_button = ttk.Button(emg_frame, text="Finish EMG recording", command=self.stop_emg_recording, state=tk.DISABLED)
+        self.stop_emg_button.pack(side=tk.LEFT, padx=10)
+        self.ingest_button = ttk.Button(emg_frame, text="Ingesta cloud", command=self.start_cloud_ingest)
+        self.ingest_button.pack(side=tk.LEFT, padx=10)
+
+    def start_emg_recording(self):
+        """Starts storing the Noraxon EMG stream into a new NDJSON session."""
+        try:
+            self.emg_register.start()
+        except Exception as e:
+            self.update_gui_status(f"Error EMG recording: {e}")
+            return
+        self.start_emg_button.config(state=tk.DISABLED)
+        self.stop_emg_button.config(state=tk.NORMAL)
+
+    def stop_emg_recording(self):
+        """Finishes the EMG recording without blocking the GUI while the recording thread ends."""
+        self.stop_emg_button.config(state=tk.DISABLED)
+        threading.Thread(target=self.emg_stop_task, name="NoraxonStop", daemon=True).start()
+
+    def emg_stop_task(self):
+        """Background task: waits for the recording thread and saves the session under ndjson/."""
+        try:
+            self.emg_register.stop()
+        except Exception as e:
+            self.update_gui_status(f"Error saving EMG recording: {e}")
+        finally:
+            self.message_queue.put({'emg_stopped': True})
+
+    def start_cloud_ingest(self):
+        """Uploads every saved NDJSON session to Supabase without blocking the GUI."""
+        self.ingest_button.config(state=tk.DISABLED)
+        threading.Thread(target=self.cloud_ingest_task, name="CloudIngest", daemon=True).start()
+
+    def cloud_ingest_task(self):
+        """Background task for the cloud ingestion."""
+        try:
+            self.cloud_ingest.ingest_all()
+        except Exception as e:
+            self.update_gui_status(f"Error cloud ingest: {e}")
+        finally:
+            self.message_queue.put({'ingest_done': True})
+
     def update_setpoint_label_axis0(self, val):
         """Updates the text label for axis0 slider."""
         with self.setpoint_lock:
@@ -181,6 +236,10 @@ class ExogloveApp:
                 self.update_motor_indicator(0, message['axis0_status'])
             if 'axis1_status' in message:
                 self.update_motor_indicator(1, message['axis1_status'])
+            if 'ingest_done' in message:
+                self.ingest_button.config(state=tk.NORMAL)
+            if 'emg_stopped' in message:
+                self.start_emg_button.config(state=tk.NORMAL)
         except queue.Empty:
             pass
         finally:
@@ -403,14 +462,28 @@ class ExogloveApp:
                 self.m2.requested_state = AXIS_STATE_IDLE
             except Exception as e:
                 print(f"Could not set Axis1 to idle: {e}")
+        if self.emg_register.is_recording:
+            try:
+                self.emg_register.stop() # keep the EMG session already recorded
+            except Exception as e:
+                print(f"Could not save EMG recording: {e}")
         if self.relay is not None:
-            self.relay.set(False) # turn off power        
+            self.relay.set(False) # turn off power
         self.root.destroy()
 
 # -----------------------------------------------------------------------------
 # Main execution block
 # -----------------------------------------------------------------------------
+def parse_args():
+    parser = argparse.ArgumentParser(description="Exoglove ODrive controller with Noraxon EMG recording")
+    parser.add_argument("--noraxon-ip", default=NORAXON_DEFAULT_IP,
+                        help=f"IP of the PC running Noraxon MR4 (default: {NORAXON_DEFAULT_IP})")
+    parser.add_argument("--noraxon-port", type=int, default=NORAXON_DEFAULT_PORT,
+                        help=f"Port of the Noraxon MR4 stream (default: {NORAXON_DEFAULT_PORT})")
+    return parser.parse_args()
+
 if __name__ == "__main__":
+    args = parse_args()
     root = tk.Tk()
-    app = ExogloveApp(root)
+    app = ExogloveApp(root, noraxon_ip=args.noraxon_ip, noraxon_port=args.noraxon_port)
     root.mainloop()
