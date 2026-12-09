@@ -1,0 +1,165 @@
+# Guía: interfaz web de supervisión por SSH
+
+Cómo arrancar la interfaz web del Exoglove en la Raspberry Pi (sin monitor) y verla en el navegador del portátil (Ubuntu) a través de la conexión SSH.
+
+```
+ Portátil (Ubuntu)                         Raspberry Pi 5
+ ┌──────────────────────┐   túnel SSH     ┌───────────────────────────────┐
+ │ navegador            │ ─────────────▶  │ frontend/app.py (127.0.0.1:8000)│
+ │ http://localhost:8000│  puerto 8000    │   └─ ODrive (USB), BLE, relé    │
+ └──────────────────────┘                 └───────────────────────────────┘
+```
+
+La interfaz solo escucha dentro de la Pi (`127.0.0.1`). El túnel SSH lleva el puerto 8000 de la Pi al portátil, así que nadie más de la red puede mover los motores.
+
+En los comandos, sustituye `<usuario>` por el usuario con el que entras por SSH en la Pi. La app se ejecuta con ese usuario.
+
+---
+
+## 1. Preparación (solo la primera vez, en la Pi)
+
+1. Entrar en la Pi:
+   ```bash
+   ssh <usuario>@rpi5-exoglove.local
+   ```
+2. Instalar las librerías del sistema:
+   ```bash
+   sudo apt-get install -y python3-tk libglib2.0-dev libdbus-1-dev
+   ```
+3. Clonar el repositorio (o actualizarlo con `git pull`) y crear el entorno virtual:
+   ```bash
+   cd ~
+   git clone <url-del-repositorio> EXOGLOVE
+   cd EXOGLOVE
+   python3 -m venv exoglove_env
+   source exoglove_env/bin/activate
+   pip install -r requirements.txt
+   ```
+4. Comprobar que el usuario puede usar el hardware: el ODrive por USB, el Bluetooth y los GPIO del relé. Si alguno falla al arrancar (ver [Problemas frecuentes](#6-problemas-frecuentes)), añadir el usuario a los grupos correspondientes y volver a entrar por SSH:
+   ```bash
+   sudo usermod -aG gpio,bluetooth,dialout <usuario>
+   ```
+
+> Si la Pi usa el despliegue automático, el código está en `/opt/exoglove/current` con su entorno en `/opt/exoglove/current/.venv`. Usa esas rutas en lugar de `~/EXOGLOVE` y `exoglove_env`.
+
+---
+
+## 2. Uso diario: opción rápida (un solo comando)
+
+Desde una terminal del **portátil**, este comando abre el túnel y arranca la interfaz a la vez:
+
+```bash
+ssh -t -L 8000:localhost:8000 <usuario>@rpi5-exoglove.local \
+  'cd ~/EXOGLOVE && source exoglove_env/bin/activate && python frontend/app.py'
+```
+
+Deja la terminal abierta y entra en **http://localhost:8000** con el navegador del portátil.
+
+Para terminar, pulsa `Ctrl+C` en esa terminal. Se ejecuta el apagado seguro (motores en IDLE, sesión EMG guardada, relé apagado) y se cierra el túnel.
+
+Para pasar opciones a la app (ver [sección 4](#4-opciones-de-arranque)), añádelas al final del comando entre las comillas, por ejemplo `python frontend/app.py --noraxon-ip 192.168.1.50`.
+
+---
+
+## 3. Uso diario: paso a paso (dos terminales)
+
+Útil si quieres ver los mensajes de la app en una terminal y tener el túnel en otra.
+
+**Terminal 1: arrancar la interfaz en la Pi**
+```bash
+ssh <usuario>@rpi5-exoglove.local
+cd ~/EXOGLOVE
+source exoglove_env/bin/activate
+python frontend/app.py
+```
+Al arrancar muestra el comando exacto del túnel para tu usuario y tu Pi:
+```
+Exoglove web interface on http://localhost:8000 (this machine only).
+From your laptop: ssh -L 8000:localhost:8000 <usuario>@rpi5-exoglove.local
+and open http://localhost:8000
+```
+
+**Terminal 2: abrir el túnel desde el portátil**
+```bash
+ssh -N -L 8000:localhost:8000 <usuario>@rpi5-exoglove.local
+```
+(`-N` solo abre el túnel, sin abrir una consola. La terminal se queda "parada": es lo normal.)
+
+**Navegador del portátil:** http://localhost:8000
+
+**Para terminar:** `Ctrl+C` en la terminal 1 (apagado seguro) y `Ctrl+C` en la terminal 2 (cierra el túnel).
+
+### Atajo opcional: túnel automático en `~/.ssh/config`
+
+En el portátil, añade a `~/.ssh/config`:
+```
+Host exoglove
+    HostName rpi5-exoglove.local
+    User <usuario>
+    LocalForward 8000 localhost:8000
+```
+A partir de entonces, con `ssh exoglove` entras en la Pi y abres el túnel a la vez.
+
+---
+
+## 4. Opciones de arranque
+
+```bash
+python frontend/app.py [--noraxon-ip IP] [--noraxon-port PUERTO] [--port PUERTO] [--host DIRECCIÓN]
+```
+
+| Opción | Por defecto | Para qué |
+|---|---|---|
+| `--noraxon-ip` | la de `noraxon_register.py` | IP del PC con Noraxon MR4 (grabación EMG) |
+| `--noraxon-port` | la de `noraxon_register.py` | Puerto del stream de Noraxon |
+| `--port` | `8000` | Puerto de la interfaz en la Pi. Si lo cambias, cambia también el del túnel (`-L 9000:localhost:9000`) |
+| `--host` | `127.0.0.1` | `0.0.0.0` la abre a toda la red en `http://rpi5-exoglove.local:8000`, sin túnel. **La interfaz no tiene contraseña y mueve los motores**: úsalo solo en una red de confianza |
+
+---
+
+## 5. Qué se ve en la interfaz
+
+- **Status**: último mensaje de estado, conexión con el ODrive, calibración en curso y último comando BLE recibido.
+- **Motors**: un panel por rol (Wrist / Hand) con el motor que lo ejecuta (M0 o M1), su indicador (amarillo: inicializando/calibrando, verde: OK, rojo: error) y su setpoint:
+  - muñeca: velocidad, 0–20 rev/s;
+  - mano: posición, 0–5 rev.
+- **Swap motors (M0 ⇄ M1)**: intercambia qué motor ejecuta cada rol. Para los dos motores y repite la calibración completa (unos 32 s por motor). Está desactivado mientras se calibra.
+- **Noraxon EMG register**: iniciar/finalizar la grabación EMG y *Ingesta cloud* de las sesiones guardadas.
+- **Event log**: últimos 50 mensajes de estado con su hora.
+
+Arriba a la derecha, la etiqueta **Connected / Disconnected** indica si el navegador llega a la Pi. Si pasa a *Disconnected*, los botones se desactivan hasta que vuelva la conexión.
+
+Al arrancar, la app busca el ODrive y calibra los dos motores (unos 64 s). Durante ese tiempo los indicadores están en amarillo y el botón de intercambio desactivado.
+
+---
+
+## 6. Problemas frecuentes
+
+| Síntoma | Causa probable y solución |
+|---|---|
+| El navegador no carga `localhost:8000` | El túnel no está abierto o la app no está en marcha. Revisa las dos terminales. Comprueba en la Pi: `curl http://localhost:8000/health` |
+| `bind [127.0.0.1]:8000: Address already in use` (en el portátil) | Ya hay algo usando el puerto 8000 en el portátil (otro túnel abierto). Ciérralo o usa otro puerto local: `ssh -L 8080:localhost:8000 …` y abre `http://localhost:8080` |
+| `Address already in use` al arrancar la app (en la Pi) | Ya hay una instancia en marcha (por ejemplo el servicio systemd o otra sesión). Mira quién la usa con `ss -ltnp \| grep 8000` y párala, o arranca con `--port 8001` |
+| `channel 2: open failed: connect failed` en la terminal del túnel | El túnel funciona pero la app no está escuchando en la Pi: arráncala (o revisa si se cerró por un error) |
+| `ssh: Could not resolve hostname rpi5-exoglove.local` | El portátil no resuelve el nombre mDNS. Usa la IP de la Pi (`hostname -I` en la Pi) o instala `avahi-daemon` en el portátil |
+| Estado `Error ODrive: …` | El ODrive no está conectado por USB, no tiene alimentación (relé) o el usuario no tiene permisos USB. Revisa el cable y los grupos del paso 1.4, y reinicia la app |
+| `WARNING: RELAY not avalaible` | No se pudo usar el GPIO del relé (usuario sin el grupo `gpio`): la alimentación del ODrive puede estar apagada |
+| `Error BLE: …` o `No Bluetooth adapter found` | Bluetooth apagado o sin permisos: `sudo systemctl status bluetooth` y grupo `bluetooth` |
+| Un rol queda en rojo tras calibrar | Su motor no está cableado o la calibración falló. Si solo tienes un motor, usa **Swap motors** para que ese motor ejecute el otro rol |
+| Al cerrar la terminal de golpe los motores siguen activos | Sin `-t` (opción rápida) o si se corta la conexión, la app puede no recibir `Ctrl+C`. Vuelve a entrar y para el proceso: `pkill -INT -f frontend/app.py` (hace el apagado seguro) |
+
+---
+
+## 7. Alternativa: ventana Tkinter por reenvío X11
+
+Si prefieres la ventana de escritorio de siempre, Ubuntu ya trae servidor X. En la Pi hay que instalar `xauth` una vez (`sudo apt install -y xauth`):
+
+```bash
+ssh -Y <usuario>@rpi5-exoglove.local
+echo $DISPLAY          # debe mostrar algo como localhost:10.0
+cd ~/EXOGLOVE/control
+source ../exoglove_env/bin/activate
+python slave_ctrl_interface.py
+```
+
+Ofrece las mismas funciones que la web, pero va más lenta y depende más de la calidad de la conexión. **No arranques las dos interfaces a la vez**: las dos intentarían usar el mismo ODrive.

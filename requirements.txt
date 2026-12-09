@@ -10,6 +10,7 @@
 # pip install -r requirements.txt
 #
 bluezero
+flask
 gpiozero
 keyboard
 matplotlib
