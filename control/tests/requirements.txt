@@ -1,11 +1,14 @@
-# Test dependencies of the Noraxon register (control/tests).
-# Kept apart from the project requirements.txt: the tests only exercise
-# noraxon_register.py, so they need neither the ODrive/BLE/GPIO packages
-# nor their system libraries.
+# Test dependencies of control/tests and frontend/tests (Noraxon register, control
+# logic, Tkinter interface and web interface).
+# Kept apart from the project requirements.txt: the tests replace the ODrive/BLE/GPIO
+# packages by stubs, so they need neither those packages nor their system libraries.
+# The Tkinter tests also need tkinter (stdlib) and a display (CI: xvfb-run); without
+# a display they are skipped locally.
 #
 #   python -m venv .venv
 #   .venv/bin/pip install -r control/tests/requirements.txt
-#   .venv/bin/python -m pytest control/tests
+#   .venv/bin/python -m pytest control/tests frontend/tests
 #
 requests==2.34.2  # runtime dependency of noraxon_register.py
+flask==3.1.3     # runtime dependency of frontend/app.py
 pytest==9.2.0

@@ -6,7 +6,12 @@ on:
       - main
     paths:
       - "control/noraxon_register.py"
+      - "control/exoglove_core.py"         # control logic (motor swap, BLE, EMG, shutdown)
+      - "control/slave_ctrl_interface.py"  # Tkinter interface
+      - "control/supabase_trigger.py"
+      - "control/odrive_config.json"
       - "control/tests/**"
+      - "frontend/**"                      # web interface
       - ".github/workflows/test-noraxon-recorder.yml"
 
 permissions:
@@ -46,7 +51,7 @@ jobs:
       - name: Compile and import the register
         working-directory: control
         run: |
-          ../.venv/bin/python -m py_compile noraxon_register.py
+          ../.venv/bin/python -m py_compile noraxon_register.py supabase_trigger.py exoglove_core.py slave_ctrl_interface.py ../frontend/app.py
           ../.venv/bin/python -c "import noraxon_register as nr; print('noraxon_register OK ->', nr.NoraxonRegister().url)"
 
       - name: Package virtual environment
@@ -83,8 +88,15 @@ jobs:
           tar -xzf venv.tar.gz
           .venv/bin/python --version
 
+      - name: Install virtual display
+        run: |
+          # the Tkinter interface tests build the real Tk GUI, which needs an X display
+          command -v xvfb-run || { sudo apt-get update && sudo apt-get install -y xvfb; }
+
       - name: Run tests
-        run: .venv/bin/python -m pytest control/tests -v -p no:cacheprovider --junitxml=noraxon-test-report.xml
+        env:
+          CI: "true"  # Tk tests fail instead of skipping if there is no display
+        run: xvfb-run -a .venv/bin/python -m pytest control/tests frontend/tests -v -p no:cacheprovider --junitxml=noraxon-test-report.xml
 
       - name: Upload test report
         if: always()

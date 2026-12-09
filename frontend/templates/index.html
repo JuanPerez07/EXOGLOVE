@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Exoglove ODrive Controller</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header class="topbar">
+    <h1>Exoglove ODrive Controller</h1>
+    <span id="connection" class="pill pill-off" title="Connection with the Pi">Connecting…</span>
+  </header>
+
+  <main>
+    <section class="card status-card" aria-live="polite">
+      <div class="label">Status</div>
+      <div id="status" class="status-text">Initializing…</div>
+      <div class="badges">
+        <span id="odrive-badge" class="pill pill-off">ODrive: not connected</span>
+        <span id="calib-badge" class="pill pill-warn" hidden>Calibrating…</span>
+        <span id="ble-badge" class="pill pill-neutral">BLE: no command yet</span>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Motors</h2>
+        <button id="swap-btn" class="btn" disabled
+                title="Exchange the physical motor of each role and re-run the full calibration">
+          Swap motors (M0 ⇄ M1)
+        </button>
+      </div>
+      <p class="hint">Each role keeps its own configuration, setpoint and BLE commands; the swap only changes the motor it runs on.</p>
+      <div id="roles" class="roles"><!-- filled by app.js --></div>
+    </section>
+
+    <section class="card">
+      <h2>Noraxon EMG register</h2>
+      <div class="actions">
+        <button id="emg-start-btn" class="btn">Start EMG recording</button>
+        <button id="emg-stop-btn" class="btn" disabled>Finish EMG recording</button>
+        <button id="ingest-btn" class="btn btn-secondary">Ingesta cloud</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Event log</h2>
+      <ol id="log" class="log" reversed></ol>
+    </section>
+  </main>
+
+  <template id="role-template">
+    <article class="role">
+      <div class="role-head">
+        <span class="dot" aria-hidden="true"></span>
+        <h3 class="role-name"></h3>
+        <span class="pill pill-neutral role-motor"></span>
+        <span class="role-status"></span>
+      </div>
+      <label class="slider-label">
+        <span class="slider-title"></span>
+        <input type="range" class="slider" step="0.05">
+      </label>
+      <div class="slider-value"></div>
+    </article>
+  </template>
+
+  <script>window.EXOGLOVE_POLL_MS = {{ poll_ms }};</script>
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

@@ -23,10 +23,13 @@ Además de su desarrollo técnico, Exoglove ha tenido un alcance significativo e
 - [arduino_nano/](arduino_nano/): firmware para la comunicación entre nodos maestro/esclavo y los microcontroladores.
 - [cad_files/](cad_files/): archivos de diseño mecánico y piezas asociadas al prototipo.
 - [control/](control/): módulos de control del sistema, incluyendo:
-  - interfaz gráfica para el control del esclavo,
+  - lógica de control del esclavo sin interfaz gráfica ([exoglove_core.py](control/exoglove_core.py)),
+  - interfaz gráfica Tkinter para el control del esclavo ([slave_ctrl_interface.py](control/slave_ctrl_interface.py)),
   - control de posición y velocidad,
   - control de relés y comunicación con ODrive,
-  - scripts de validación y análisis de datos.
+  - registro EMG Noraxon e ingesta cloud ([NoraxonRegister.md](control/NoraxonRegister.md)),
+  - scripts de validación y análisis de datos, y tests automáticos ([control/tests/](control/tests/)).
+- [frontend/](frontend/): interfaz web de supervisión, para usar la Raspberry Pi sin monitor desde el navegador del portátil a través de SSH.
 - [vision/](vision/): pipeline de visión para detección de mano, calibración de cámara, estimación de ángulos y análisis de rangos de movimiento.
 - [requirements.txt](requirements.txt): dependencias principales de Python para ejecutar el software del proyecto.
 
@@ -39,16 +42,89 @@ La carpeta [control/](control/) contiene la lógica de supervisión y operación
 - manejo de señales de relé y seguridad,
 - scripts para pruebas, medición de desempeño y análisis de datos.
 
-### 2. Firmware embedded
+### 2. Interfaz de supervisión
+
+La lógica de supervisión está separada de la interfaz gráfica:
+
+| Fichero | Qué contiene |
+|---|---|
+| [control/exoglove_core.py](control/exoglove_core.py) | `ExogloveController`: configuración y calibración del ODrive, intercambio de motores, servidor BLE, watchdog, registro EMG, ingesta cloud y apagado seguro. No depende de ninguna interfaz gráfica. |
+| [control/slave_ctrl_interface.py](control/slave_ctrl_interface.py) | Ventana Tkinter. Necesita pantalla: la de la Pi o reenvío X11 (`ssh -Y`). |
+| [frontend/app.py](frontend/app.py) | Interfaz web (Flask) con las mismas funciones. Pensada para la Pi sin monitor. |
+
+Las dos interfaces ofrecen:
+- un indicador de estado por rol (amarillo: inicializando/calibrando, verde: OK, rojo: error) con el motor que lo ejecuta,
+- el setpoint de cada rol: velocidad de la muñeca (0–20 rev/s) y posición de la mano (0–5 rev),
+- el botón de intercambio de motores,
+- el inicio y fin de la grabación EMG Noraxon y la ingesta cloud de las sesiones guardadas,
+- el apagado seguro al cerrar: los dos motores en IDLE, la sesión EMG guardada y el relé (alimentación) apagado.
+
+La interfaz web añade un registro con los últimos mensajes de estado y el último comando BLE recibido.
+
+#### Intercambio de motores (M0 ⇄ M1)
+
+Por defecto el rol **muñeca** (supinación/pronación, control en velocidad, bloque `axis0` de [odrive_config.json](control/odrive_config.json)) se ejecuta en el motor M0 (`axis0` del ODrive) y el rol **mano** (flexión/extensión, control en posición, bloque `axis1`) en M1.
+
+El botón *Swap motors (M0 ⇄ M1)* intercambia los motores: cada rol conserva su configuración, su setpoint y sus comandos BLE, y solo cambia el motor físico que lo ejecuta. Sirve para probar cada módulo (antebrazo/muñeca o mano) por separado cuando solo hay un motor disponible o cableado.
+
+Al pulsarlo:
+1. los dos motores se ponen a velocidad 0 y en IDLE, y dejan de aceptar comandos BLE;
+2. se cambia la asignación y se borran los errores del ODrive;
+3. se repite la **secuencia de calibración completa** de los dos roles (unos 32 s por motor).
+
+El botón está desactivado mientras hay una calibración en curso, incluida la del arranque. Si un motor no está conectado, su rol queda en ERROR y el otro funciona con normalidad. La asignación no se guarda: cada arranque vuelve a muñeca→M0 y mano→M1.
+
+#### Uso desde el portátil por SSH (Pi sin monitor)
+
+**Opción recomendada: interfaz web con túnel SSH.** No hace falta instalar nada en el portátil.
+Guía completa paso a paso, con un comando único y solución de problemas: [frontend/GUIA_SSH.md](frontend/GUIA_SSH.md).
+
+1. En la Pi, con el usuario de la sesión SSH (necesita acceso al ODrive por USB, al Bluetooth y a los GPIO, igual que la ventana Tkinter):
+   ```bash
+   ssh <usuario>@rpi5-exoglove.local
+   cd EXOGLOVE
+   source exoglove_env/bin/activate
+   python frontend/app.py [--noraxon-ip 192.168.1.50] [--noraxon-port 9220] [--port 8000]
+   ```
+   Al arrancar, la app muestra el comando exacto del túnel para ese usuario y esa Pi.
+2. En el portátil, en otra terminal, abrir el túnel y dejarlo abierto:
+   ```bash
+   ssh -L 8000:localhost:8000 <usuario>@rpi5-exoglove.local
+   ```
+3. Abrir `http://localhost:8000` en el navegador del portátil.
+
+Por defecto el servidor solo escucha en `127.0.0.1`, así que solo es accesible a través del túnel. La API no tiene autenticación y mueve los motores: `--host 0.0.0.0` (acceso desde cualquier equipo de la red en `http://rpi5-exoglove.local:8000`) solo debe usarse en una red de confianza.
+
+`Ctrl+C` en la Pi (o un `SIGTERM` de systemd) ejecuta el mismo apagado seguro que cerrar la ventana Tkinter. `GET /health` devuelve el estado del servidor y puede usarse como `HEALTH_URL` en un despliegue.
+
+API JSON (los `POST` exigen `Content-Type: application/json`; responden `{"ok": ..., "state": ...}` y `409` si la acción no es posible en ese momento):
+
+| Método y ruta | Acción |
+|---|---|
+| `GET /api/state` | Estado completo (roles, motores, calibración, EMG, ingesta, registro) |
+| `POST /api/setpoint` | `{"role": "wrist" \| "hand", "value": número}` (se limita al rango del rol) |
+| `POST /api/swap` | Intercambiar motores y recalibrar |
+| `POST /api/emg/start` · `POST /api/emg/stop` | Iniciar / finalizar la grabación EMG |
+| `POST /api/ingest` | Subir a la nube las sesiones EMG guardadas |
+
+**Alternativa: ventana Tkinter por reenvío X11.** Desde Ubuntu no hace falta nada más en el portátil; en la Pi hay que instalar `xauth` (`sudo apt install -y xauth`):
+```bash
+ssh -Y <usuario>@rpi5-exoglove.local
+echo $DISPLAY          # debe mostrar algo como localhost:10.0
+cd EXOGLOVE/control && python slave_ctrl_interface.py
+```
+Es más lento que la interfaz web, sobre todo con conexiones inestables.
+
+### 3. Firmware embedded
 En [arduino_nano/](arduino_nano/) se almacenan los programas para los microcontroladores que participan en la comunicación del sistema, tanto en el lado maestro como en el esclavo.
 
-### 3. Visión computacional
+### 4. Visión computacional
 La carpeta [vision/](vision/) implementa soluciones basadas en OpenCV y MediaPipe para:
 - detectar manos y puntos de referencia,
 - calcular ángulos articulares,
 - generar imágenes procesadas y datos de prueba para evaluación del sistema.
 
-### 4. Diseño mecánico
+### 5. Diseño mecánico
 En [cad_files/](cad_files/) se encuentran recursos CAD relacionados con la estructura física del dispositivo.
 
 ## Requisitos
@@ -60,6 +136,7 @@ El proyecto utiliza Python y varias librerías como:
 - Bluezero
 - Matplotlib
 - gpiozero
+- Flask (interfaz web)
 
 Se recomienda crear un entorno virtual e instalar las dependencias desde [requirements.txt](requirements.txt).
 
@@ -75,9 +152,33 @@ Se recomienda crear un entorno virtual e instalar las dependencias desde [requir
    pip install -r requirements.txt
    ```
 3. Ejecutar los módulos según la tarea:
+   - interfaz de supervisión web: `python frontend/app.py` (ver [Uso desde el portátil por SSH](#uso-desde-el-portátil-por-ssh-pi-sin-monitor))
+   - interfaz de supervisión Tkinter: `cd control && python slave_ctrl_interface.py`
    - control del sistema: scripts en [control/](control/)
    - visión: scripts en [vision/](vision/)
    - firmware: cargar los archivos en [arduino_nano/](arduino_nano/)
+
+## Tests e integración continua
+
+Los tests automáticos no necesitan el hardware: sustituyen el ODrive, el BLE y los GPIO por dobles de prueba ([control/tests/hardware_fakes.py](control/tests/hardware_fakes.py)).
+
+| Suite | Qué verifica |
+|---|---|
+| [control/tests/test_noraxon_*.py](control/tests/) | Registro EMG Noraxon contra un servidor MR4 simulado |
+| [control/tests/test_motor_swap.py](control/tests/test_motor_swap.py) | Intercambio de motores: la configuración y los comandos BLE siguen al rol, recalibración completa, caso de un solo motor, peticiones concurrentes y apagado |
+| [control/tests/test_exoglove_core.py](control/tests/test_exoglove_core.py) | Resto del controlador: setpoints, estado para las interfaces, watchdog, EMG, ingesta y relé |
+| [control/tests/test_tk_interface.py](control/tests/test_tk_interface.py) | Ventana Tkinter sobre el controlador (necesita pantalla; sin ella se omite en local) |
+| [frontend/tests/test_web_app.py](frontend/tests/test_web_app.py) | Interfaz web: página, API, validación de datos y comando del túnel SSH |
+
+Ejecución local (Python 3.10, como el entorno `exoglove`):
+```bash
+python -m venv .venv
+.venv/bin/pip install -r control/tests/requirements.txt
+.venv/bin/python -m pytest control/tests frontend/tests
+```
+Si ROS está cargado en la terminal, añadir `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` delante de `pytest`.
+
+El workflow [test-noraxon-recorder.yml](.github/workflows/test-noraxon-recorder.yml) ejecuta todas estas suites en cada pull request a `main` que modifique `control/` (lógica, interfaces, configuración o tests) o `frontend/`. Los tests de Tkinter se ejecutan con `xvfb-run` (pantalla virtual).
 
 ## Notas
 
