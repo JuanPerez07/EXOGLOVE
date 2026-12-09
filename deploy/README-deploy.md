@@ -12,16 +12,27 @@ con salida a Internet: la Pi no necesita IP pública ni puertos abiertos.
 deploy/
   deploy.sh                    # despliegue atómico + health check + rollback
   setup-pi.sh                  # preparación de la Pi (una vez)
-  exoglove.service             # plantilla systemd: arranca control/slave_ctrl_interface.py
+  exoglove.service             # plantilla systemd: arranca la interfaz web frontend/app.py
   build.sh                     # build en la Pi: venv con requirements.txt + sesiones EMG persistentes
 ```
 
 ## Qué se ejecuta en la Pi
 
-El servicio `exoglove.service` lanza la interfaz Tkinter `control/slave_ctrl_interface.py`
-(con `WorkingDirectory=/opt/exoglove/current/control`, porque lee `odrive_config.json` con ruta relativa)
-en la pantalla de la Pi (`DISPLAY=:0`), como el **usuario del escritorio** (necesita la pantalla,
-GPIO para el relé, Bluetooth y USB para el ODrive). Espera a que arranque el escritorio antes de iniciarse.
+El servicio `exoglove.service` lanza la interfaz web `frontend/app.py` **sin pantalla**
+(con `WorkingDirectory=/opt/exoglove/current/control`, porque lee `odrive_config.json` con ruta relativa).
+Escucha en `http://localhost:8000` de la Pi y se usa desde el portátil con un túnel SSH
+(ver [frontend/GUIA_SSH.md](../frontend/GUIA_SSH.md)):
+
+```bash
+ssh -N -L 8000:localhost:8000 <usuario>@rpi5-exoglove.local   # y abrir http://localhost:8000
+```
+
+Se ejecuta como el usuario indicado en `setup-pi.sh` (necesita GPIO para el relé, Bluetooth y USB para el
+ODrive). El despliegue comprueba `GET /health` (`HEALTH_URL` en `deploy-rpi.yml`) y hace rollback si no responde.
+
+> El servicio ocupa el ODrive, el Bluetooth y los GPIO: mientras está activo no se puede lanzar a la vez
+> otra instancia (`frontend/app.py` a mano o la ventana Tkinter). Para usar la ventana Tkinter:
+> `sudo systemctl stop exoglove.service` y, al terminar, `sudo systemctl start exoglove.service`.
 
 - **Dependencias**: `build.sh` crea un venv en `/opt/exoglove/shared/venvs/<hash de requirements.txt>`
   (con `--system-site-packages` para usar `python3-tk`, `python3-dbus`, `python3-gi` y `python3-lgpio` de apt).
@@ -34,9 +45,21 @@ GPIO para el relé, Bluetooth y USB para el ODrive). Espera a que arranque el es
   SUPABASE_ANON_KEY=...
   EXOGLOVE_ARGS=--noraxon-ip 192.168.1.50 --noraxon-port 9220
   ```
-- **Reinicio seguro**: al desplegar, systemd manda SIGTERM y la app ejecuta el mismo cierre que al
-  cerrar la ventana (motores a IDLE, sesión EMG guardada, relé apagado).
+- **Reinicio seguro**: al desplegar, systemd manda SIGTERM y la app ejecuta el apagado seguro (motores a IDLE, sesión EMG guardada, relé apagado).
 - Logs: `journalctl -u exoglove -f`
+
+### Pis instaladas con la versión anterior (interfaz Tkinter)
+
+`deploy.sh` no reescribe la unidad systemd, así que en una Pi preparada antes de este cambio hay que
+reinstalarla una vez (desde la carpeta del repo, sustituyendo `<usuario>`):
+
+```bash
+sed -e "s/@APP_USER@/<usuario>/g" deploy/exoglove.service | sudo tee /etc/systemd/system/exoglove.service
+sudo systemctl daemon-reload
+sudo systemctl reenable exoglove.service   # pasa de graphical.target a multi-user.target
+sudo systemctl restart exoglove.service
+curl http://localhost:8000/health
+```
 
 Usa **solo una** de las dos variantes (borra el otro workflow), o tendrás dos despliegues por merge.
 

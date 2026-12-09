@@ -24,15 +24,15 @@ En los comandos, sustituye `<usuario>` por el usuario con el que entras por SSH 
    ```
 2. Instalar las librerías del sistema:
    ```bash
-   sudo apt-get install -y python3-tk libglib2.0-dev libdbus-1-dev
+   sudo apt-get install -y python3-tk libglib2.0-dev libdbus-1-dev python3-lgpio
    ```
 3. Clonar el repositorio (o actualizarlo con `git pull`) y crear el entorno virtual:
    ```bash
    cd ~
    git clone <url-del-repositorio> EXOGLOVE
    cd EXOGLOVE
-   python3 -m venv exoglove_env
-   source exoglove_env/bin/activate
+   python3 -m venv exoglove
+   source exoglove/bin/activate
    pip install -r requirements.txt
    ```
 4. Comprobar que el usuario puede usar el hardware: el ODrive por USB, el Bluetooth y los GPIO del relé. Si alguno falla al arrancar (ver [Problemas frecuentes](#6-problemas-frecuentes)), añadir el usuario a los grupos correspondientes y volver a entrar por SSH:
@@ -40,17 +40,28 @@ En los comandos, sustituye `<usuario>` por el usuario con el que entras por SSH 
    sudo usermod -aG gpio,bluetooth,dialout <usuario>
    ```
 
-> Si la Pi usa el despliegue automático, el código está en `/opt/exoglove/current` con su entorno en `/opt/exoglove/current/.venv`. Usa esas rutas en lugar de `~/EXOGLOVE` y `exoglove_env`.
+> **Si la Pi usa el despliegue automático** (`exoglove.service`), la interfaz web ya está en marcha desde que se enciende la Pi: no hace falta arrancarla, solo abrir el túnel desde el portátil y entrar en **http://localhost:8000**:
+> ```bash
+> ssh -N -L 8000:localhost:8000 <usuario>@rpi5-exoglove.local
+> ```
+> En ese caso **no** lances `frontend/app.py` a mano (secciones 2 y 3): el servicio ya ocupa el ODrive, el Bluetooth y los GPIO del relé. Gestión del servicio en la Pi:
+> ```bash
+> systemctl status exoglove.service          # estado
+> journalctl -u exoglove -f                  # mensajes de la app
+> sudo systemctl restart exoglove.service    # reiniciar (apagado seguro + nueva calibración)
+> sudo systemctl stop exoglove.service       # parar, p. ej. para usar la ventana Tkinter
+> ```
+> Las opciones de arranque (sección 4) se ponen en `/opt/exoglove/shared/.env` (`EXOGLOVE_ARGS=--noraxon-ip 192.168.1.50`) y se aplican al reiniciar el servicio. El código está en `/opt/exoglove/current` con su entorno en `/opt/exoglove/current/.venv`.
 
 ---
 
 ## 2. Uso diario: opción rápida (un solo comando)
 
-Desde una terminal del **portátil**, este comando abre el túnel y arranca la interfaz a la vez:
+Solo si la app **no** corre como servicio (ver la nota de la sección 1). Desde una terminal del **portátil**, este comando abre el túnel y arranca la interfaz a la vez:
 
 ```bash
 ssh -t -L 8000:localhost:8000 <usuario>@rpi5-exoglove.local \
-  'cd ~/EXOGLOVE && source exoglove_env/bin/activate && python frontend/app.py'
+  'cd ~/EXOGLOVE && source exoglove/bin/activate && python frontend/app.py'
 ```
 
 Deja la terminal abierta y entra en **http://localhost:8000** con el navegador del portátil.
@@ -69,7 +80,7 @@ Para pasar opciones a la app (ver [sección 4](#4-opciones-de-arranque)), añád
 ```bash
 ssh <usuario>@rpi5-exoglove.local
 cd ~/EXOGLOVE
-source exoglove_env/bin/activate
+source exoglove/bin/activate
 python frontend/app.py
 ```
 Al arrancar muestra el comando exacto del túnel para tu usuario y tu Pi:
@@ -137,13 +148,13 @@ Al arrancar, la app busca el ODrive y calibra los dos motores (unos 64 s). Duran
 
 | Síntoma | Causa probable y solución |
 |---|---|
-| El navegador no carga `localhost:8000` | El túnel no está abierto o la app no está en marcha. Revisa las dos terminales. Comprueba en la Pi: `curl http://localhost:8000/health` |
+| El navegador no carga `localhost:8000` | El túnel no está abierto o la app no está en marcha. Revisa las dos terminales (o `systemctl status exoglove.service` si corre como servicio). Comprueba en la Pi: `curl http://localhost:8000/health` |
 | `bind [127.0.0.1]:8000: Address already in use` (en el portátil) | Ya hay algo usando el puerto 8000 en el portátil (otro túnel abierto). Ciérralo o usa otro puerto local: `ssh -L 8080:localhost:8000 …` y abre `http://localhost:8080` |
-| `Address already in use` al arrancar la app (en la Pi) | Ya hay una instancia en marcha (por ejemplo el servicio systemd o otra sesión). Mira quién la usa con `ss -ltnp \| grep 8000` y párala, o arranca con `--port 8001` |
+| `Address already in use` al arrancar la app (en la Pi) | Ya hay una instancia en marcha (normalmente `exoglove.service`). Usa esa (solo abre el túnel) o párala con `sudo systemctl stop exoglove.service`. No arranques otra en `--port 8001`: las dos pelearían por el ODrive y el relé |
 | `channel 2: open failed: connect failed` en la terminal del túnel | El túnel funciona pero la app no está escuchando en la Pi: arráncala (o revisa si se cerró por un error) |
 | `ssh: Could not resolve hostname rpi5-exoglove.local` | El portátil no resuelve el nombre mDNS. Usa la IP de la Pi (`hostname -I` en la Pi) o instala `avahi-daemon` en el portátil |
 | Estado `Error ODrive: …` | El ODrive no está conectado por USB, no tiene alimentación (relé) o el usuario no tiene permisos USB. Revisa el cable y los grupos del paso 1.4, y reinicia la app |
-| `WARNING: RELAY not avalaible` | No se pudo usar el GPIO del relé (usuario sin el grupo `gpio`): la alimentación del ODrive puede estar apagada |
+| `WARNING: RELAY not avalaible` | No se pudo usar el GPIO del relé: otra instancia ya lo ocupa (`exoglove.service` activo, ver `Relay not working due to exception … GPIO busy` en la consola), el usuario no está en el grupo `gpio` o falta `python3-lgpio` en el entorno. La alimentación del ODrive puede estar apagada |
 | `Error BLE: …` o `No Bluetooth adapter found` | Bluetooth apagado o sin permisos: `sudo systemctl status bluetooth` y grupo `bluetooth` |
 | Un rol queda en rojo tras calibrar | Su motor no está cableado o la calibración falló. Si solo tienes un motor, usa **Swap motors** para que ese motor ejecute el otro rol |
 | Al cerrar la terminal de golpe los motores siguen activos | Sin `-t` (opción rápida) o si se corta la conexión, la app puede no recibir `Ctrl+C`. Vuelve a entrar y para el proceso: `pkill -INT -f frontend/app.py` (hace el apagado seguro) |
@@ -158,8 +169,8 @@ Si prefieres la ventana de escritorio de siempre, Ubuntu ya trae servidor X. En 
 ssh -Y <usuario>@rpi5-exoglove.local
 echo $DISPLAY          # debe mostrar algo como localhost:10.0
 cd ~/EXOGLOVE/control
-source ../exoglove_env/bin/activate
+source ../exoglove/bin/activate
 python slave_ctrl_interface.py
 ```
 
-Ofrece las mismas funciones que la web, pero va más lenta y depende más de la calidad de la conexión. **No arranques las dos interfaces a la vez**: las dos intentarían usar el mismo ODrive.
+Ofrece las mismas funciones que la web, pero va más lenta y depende más de la calidad de la conexión. **No arranques las dos interfaces a la vez**: las dos intentarían usar el mismo ODrive y el mismo relé. Si la Pi tiene `exoglove.service`, páralo antes (`sudo systemctl stop exoglove.service`) y vuelve a arrancarlo al terminar.

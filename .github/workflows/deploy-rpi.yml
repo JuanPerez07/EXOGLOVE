@@ -77,7 +77,7 @@ jobs:
       - name: Desplegar (release atómica + rollback automático)
         env:
           RELEASE_ID: ${{ github.sha }}
-          # HEALTH_URL: http://localhost:8000/health   # opcional: endpoint de salud
+          HEALTH_URL: http://localhost:8000/health   # endpoint de salud de frontend/app.py
         run: bash deploy/deploy.sh "$GITHUB_WORKSPACE"
 
       - name: Resumen

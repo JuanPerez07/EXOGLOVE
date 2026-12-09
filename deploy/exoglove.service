@@ -1,30 +1,30 @@
 # /etc/systemd/system/exoglove.service
-# Plantilla: setup-pi.sh sustituye @APP_USER@ por el usuario del escritorio de la Pi.
-# Arranca la interfaz Tkinter control/slave_ctrl_interface.py en la pantalla de la Pi.
+# Plantilla: setup-pi.sh sustituye @APP_USER@ por el usuario de la Pi.
+# Arranca la interfaz web frontend/app.py (sin pantalla) en http://localhost:8000 de la Pi.
+# Desde el portátil: ssh -N -L 8000:localhost:8000 <usuario>@rpi5-exoglove.local
 [Unit]
-Description=Exoglove ODrive controller (desplegada por GitHub Actions)
-After=network-online.target bluetooth.target graphical.target
+Description=Exoglove ODrive controller - interfaz web (desplegada por GitHub Actions)
+After=network-online.target bluetooth.target
 Wants=network-online.target bluetooth.target
 StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-# Usuario del escritorio: tiene acceso a la pantalla y está en los grupos gpio/bluetooth
+# Usuario con acceso a GPIO (relé), Bluetooth y USB (ODrive)
 User=@APP_USER@
+# odrive_config.json se lee con ruta relativa a control/
 WorkingDirectory=/opt/exoglove/current/control
-Environment=DISPLAY=:0
-Environment=XAUTHORITY=/home/@APP_USER@/.Xauthority
 Environment=PYTHONUNBUFFERED=1
-# Argumentos extra del script; se pueden sobrescribir en /opt/exoglove/shared/.env, p. ej.:
-#   EXOGLOVE_ARGS=--noraxon-ip 192.168.1.50 --noraxon-port 9220
+# Argumentos extra de app.py; se pueden sobrescribir en /opt/exoglove/shared/.env, p. ej.:
+#   EXOGLOVE_ARGS=--noraxon-ip 192.168.1.50 --noraxon-port 9220 --port 8000
 Environment=EXOGLOVE_ARGS=
 EnvironmentFile=-/opt/exoglove/shared/.env
-# Espera a que el escritorio (X11/Xwayland) esté disponible tras el arranque
-ExecStartPre=/bin/sh -c 'until [ -S /tmp/.X11-unix/X0 ]; do sleep 1; done'
-TimeoutStartSec=180
-ExecStart=/opt/exoglove/current/.venv/bin/python slave_ctrl_interface.py $EXOGLOVE_ARGS
+ExecStart=/opt/exoglove/current/.venv/bin/python ../frontend/app.py $EXOGLOVE_ARGS
+# SIGTERM -> apagado seguro (motores a IDLE, sesión EMG guardada, relé apagado)
+KillSignal=SIGTERM
+TimeoutStopSec=20
 Restart=on-failure
 RestartSec=3
 
 [Install]
-WantedBy=graphical.target
+WantedBy=multi-user.target

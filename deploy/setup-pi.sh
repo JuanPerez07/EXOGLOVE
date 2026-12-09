@@ -4,7 +4,7 @@
 #
 #   sudo bash setup-pi.sh <owner/repo> <REGISTRATION_TOKEN> [nombre_app] [usuario_escritorio]
 #
-# usuario_escritorio: quien ejecuta la interfaz gráfica de la app
+# usuario_escritorio: usuario que ejecuta la app (servicio web exoglove.service; necesita GPIO, Bluetooth y USB)
 # (por defecto, el usuario que lanza sudo).
 #
 # El token sale de: GitHub > repo > Settings > Actions > Runners >
