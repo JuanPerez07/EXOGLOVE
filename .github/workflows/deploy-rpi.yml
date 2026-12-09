@@ -1,0 +1,85 @@
+# Despliegue continuo a Raspberry Pi 5 con runner self-hosted en la propia Pi.
+# El runner abre una conexión saliente (HTTPS 443) hacia GitHub: no hace falta
+# IP pública, abrir puertos ni VPN. Funciona en cualquier red con Internet.
+# Flujo: PR fusionado en main -> push a main -> test (nube) -> deploy (Pi)
+name: Deploy a Raspberry Pi 5
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Nunca dos despliegues a la vez: si se fusionan dos PRs seguidos, el segundo espera.
+concurrency:
+  group: deploy-rpi5-production
+  cancel-in-progress: false
+
+env:
+  APP_NAME: exoglove            # <- nombre de tu app / servicio systemd (exoglove.service)
+
+jobs:
+  # 1) Tests en un runner de GitHub (gratis, no carga la Pi)
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.10"  # igual que test-noraxon-recorder.yml y el entorno conda 'exoglove'
+          cache: pip
+          cache-dependency-path: control/tests/requirements.txt
+
+      - name: Instalar dependencias de test
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r control/tests/requirements.txt
+
+      - name: Compilar el entry point y los módulos de control
+        # No se pueden importar (odrive, bluezero, gpiozero necesitan hardware), pero sí compilar:
+        # detecta errores de sintaxis antes de reiniciar el servicio en la Pi.
+        working-directory: control
+        run: python -m py_compile slave_ctrl_interface.py noraxon_register.py supabase_trigger.py relay_ctrl.py
+
+      - name: Tests (control/tests)
+        run: python -m pytest control/tests -v -p no:cacheprovider --junitxml=test-report.xml
+
+      - name: Subir informe de tests
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: deploy-test-report
+          path: test-report.xml
+          retention-days: 14
+          if-no-files-found: ignore
+
+  # 2) Despliegue: se ejecuta DENTRO de la Raspberry Pi
+  deploy:
+    needs: test
+    runs-on: [self-hosted, Linux, ARM64, rpi5]
+    timeout-minutes: 20
+    environment:
+      name: production
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Desplegar (release atómica + rollback automático)
+        env:
+          RELEASE_ID: ${{ github.sha }}
+          # HEALTH_URL: http://localhost:8000/health   # opcional: endpoint de salud
+        run: bash deploy/deploy.sh "$GITHUB_WORKSPACE"
+
+      - name: Resumen
+        if: always()
+        run: |
+          {
+            echo "### Despliegue en $(hostname)"
+            echo "- Commit: \`${GITHUB_SHA::7}\`"
+            echo "- Release activa: \`$(readlink -f "/opt/${APP_NAME}/current" || echo 'ninguna')\`"
+            echo "- Servicio: \`$(systemctl is-active "${APP_NAME}.service" || true)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
