@@ -1,5 +1,6 @@
 import time
 import json
+import signal
 import argparse
 import threading
 import queue
@@ -486,4 +487,7 @@ if __name__ == "__main__":
     args = parse_args()
     root = tk.Tk()
     app = ExogloveApp(root, noraxon_ip=args.noraxon_ip, noraxon_port=args.noraxon_port)
+    # systemd (restart on deploy) sends SIGTERM: run the same safe shutdown as closing the window
+    # (motors to IDLE, EMG session saved, relay off) inside the Tk thread
+    signal.signal(signal.SIGTERM, lambda signum, frame: root.after(0, app.on_closing))
     root.mainloop()
