@@ -61,6 +61,13 @@ Las dos interfaces ofrecen:
 
 La interfaz web añade un registro con los últimos mensajes de estado y el último comando BLE recibido.
 
+#### Ejecución rápida de la interfaz vía SSH desde Ubuntu
+```bash
+ssh -N -L 8000:127.0.0.1:8000 juan@rpi5-exoglove.local
+# introducir contraseña del usuario y abrir en el navegador el enlace
+```
+[Enlace al localhost](http://localhost:8000)
+
 #### Intercambio de motores (M0 ⇄ M1)
 
 Por defecto el rol **muñeca** (supinación/pronación, control en velocidad, bloque `axis0` de [odrive_config.json](control/odrive_config.json)) se ejecuta en el motor M0 (`axis0` del ODrive) y el rol **mano** (flexión/extensión, control en posición, bloque `axis1`) en M1.
