@@ -1,15 +1,16 @@
 # System-level dependencies (Debian/Ubuntu/Raspberry Pi OS):
 # Run the following command to install required system libraries:
-# sudo apt-get install python3-tk libglib2.0-dev libdbus-1-dev
+# sudo apt-get install python3-tk libglib2.0-dev libdbus-1-dev python3-lgpio
 #
 # Create a virtual environment:
-# python3 -m venv exoglove_env
+# python3 -m venv --system-site-packages exoglove   (needed to see python3-lgpio from apt)
 #
 # Install external dependencies:
-# source exoglove_env/bin/activate
+# source exoglove/bin/activate
 # pip install -r requirements.txt
 #
 bluezero
+dbus-python
 flask
 gpiozero
 keyboard

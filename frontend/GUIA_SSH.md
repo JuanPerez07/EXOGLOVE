@@ -31,10 +31,11 @@ En los comandos, sustituye `<usuario>` por el usuario con el que entras por SSH 
    cd ~
    git clone <url-del-repositorio> EXOGLOVE
    cd EXOGLOVE
-   python3 -m venv exoglove
+   python3 -m venv --system-site-packages exoglove
    source exoglove/bin/activate
    pip install -r requirements.txt
    ```
+   `--system-site-packages` es obligatorio: los módulos `lgpio`, `dbus`, `gi` y `tkinter` se instalan con `apt` (paso 2) y un entorno sin esa opción no los ve. Sin `lgpio`, `gpiozero` no puede usar los GPIO de la Pi 5 y aparece `WARNING: RELAY not avalaible`.
 4. Comprobar que el usuario puede usar el hardware: el ODrive por USB, el Bluetooth y los GPIO del relé. Si alguno falla al arrancar (ver [Problemas frecuentes](#6-problemas-frecuentes)), añadir el usuario a los grupos correspondientes y volver a entrar por SSH:
    ```bash
    sudo usermod -aG gpio,bluetooth,dialout <usuario>
@@ -154,7 +155,7 @@ Al arrancar, la app busca el ODrive y calibra los dos motores (unos 64 s). Duran
 | `channel 2: open failed: connect failed` en la terminal del túnel | El túnel funciona pero la app no está escuchando en la Pi: arráncala (o revisa si se cerró por un error) |
 | `ssh: Could not resolve hostname rpi5-exoglove.local` | El portátil no resuelve el nombre mDNS. Usa la IP de la Pi (`hostname -I` en la Pi) o instala `avahi-daemon` en el portátil |
 | Estado `Error ODrive: …` | El ODrive no está conectado por USB, no tiene alimentación (relé) o el usuario no tiene permisos USB. Revisa el cable y los grupos del paso 1.4, y reinicia la app |
-| `WARNING: RELAY not avalaible` | No se pudo usar el GPIO del relé o del botón: otra instancia ya lo ocupa (`exoglove.service` activo, ver `Relay not working due to exception … GPIO busy` en la consola), el usuario no está en el grupo `gpio` o falta `python3-lgpio` en el entorno. La alimentación del ODrive puede estar apagada |
+| `WARNING: RELAY not avalaible` | No se pudo usar el GPIO del relé o del botón: otra instancia ya lo ocupa (`exoglove.service` activo, ver `Relay not working due to exception … GPIO busy` en la consola), el usuario no está en el grupo `gpio` o el entorno no ve `lgpio` (en la consola: `Falling back from lgpio: No module named 'lgpio'` / `Unable to load any default pin factory`): instala `python3-lgpio` con apt y crea el entorno con `--system-site-packages` (paso 1.3). Si aparece `Falling back from lgpio: 'can not open gpiochip'` estando en el grupo `gpio`, el kernel numera el chip de los pines de forma distinta a la que espera `gpiozero`: [relay_ctrl.py](../control/relay_ctrl.py) lo busca por su etiqueta (`pinctrl-rp1` en la Pi 5); si no lo encuentra, fíjalo con `EXOGLOVE_GPIOCHIP=<n>` (ver `gpiodetect`). La alimentación del ODrive puede estar apagada |
 | El relé no se activa o el botón no responde con el servicio como **única** instancia | Revisa el cableado: relé en **GPIO4** (pin físico 7) y botón en **GPIO17** (pin físico 11) contra GND. El botón estaba antes en GPIO3, que es SCL del bus I2C (activo por defecto) y bloqueaba el control del relé; si el montaje sigue usando el pin 5, muévelo al pin 11. Comprueba el estado de los pines con `pinctrl get 4,17` |
 | `Error BLE: …` o `No Bluetooth adapter found` | Bluetooth apagado o sin permisos: `sudo systemctl status bluetooth` y grupo `bluetooth` |
 | Un rol queda en rojo tras calibrar | Su motor no está cableado o la calibración falló. Si solo tienes un motor, usa **Swap motors** para que ese motor ejecute el otro rol |
