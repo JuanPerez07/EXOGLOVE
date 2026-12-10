@@ -19,18 +19,61 @@ import pytest
 RELAY_CTRL = Path(__file__).resolve().parents[1] / "relay_ctrl.py"
 
 
+class FakeLgpio(types.ModuleType):
+    """lgpio whose gpiochip_open only succeeds for the chips that exist."""
+    class error(Exception):
+        pass
+
+    def __init__(self):
+        super().__init__("lgpio")
+        self.existing_chips = {15}
+        self.opened = []
+
+    def gpiochip_open(self, chip):
+        if chip not in self.existing_chips:
+            raise self.error("can not open gpiochip")
+        self.opened.append(chip)
+        return chip << 16
+
+
+def fake_gpiozero_lgpio(lgpio):
+    """gpiozero.pins.lgpio of Raspberry Pi OS (python3-gpiozero): ignores the chip argument."""
+    module = types.ModuleType("gpiozero.pins.lgpio")
+
+    class LocalPiFactory:
+        def __init__(self):
+            self.local_setup_done = True
+
+    class LGPIOPin:
+        pass
+
+    class LGPIOFactory(LocalPiFactory):
+        def __init__(self, chip=None):
+            super().__init__()
+            chip = 4 if os.path.exists("/dev/gpiochip4") else 0  # chip argument ignored
+            self._handle = lgpio.gpiochip_open(chip)
+            self._chip = chip
+            self.pin_class = LGPIOPin
+
+        @property
+        def chip(self):
+            return self._chip
+
+    module.LGPIOFactory, module.LGPIOPin = LGPIOFactory, LGPIOPin
+    return module
+
+
 @pytest.fixture
 def relay_ctrl(monkeypatch):
-    """Real relay_ctrl module with gpiozero replaced by mocks."""
+    """Real relay_ctrl module with gpiozero and lgpio replaced by fakes."""
     gpiozero = types.ModuleType("gpiozero")
     gpiozero.Button = mock.MagicMock(name="Button")
     gpiozero.OutputDevice = mock.MagicMock(name="OutputDevice")
-    lgpio_pins = types.ModuleType("gpiozero.pins.lgpio")
-    lgpio_pins.LGPIOFactory = mock.MagicMock(name="LGPIOFactory")
+    lgpio = FakeLgpio()
+    lgpio_pins = fake_gpiozero_lgpio(lgpio)
     for name, module in {"gpiozero": gpiozero, "gpiozero.pins": types.ModuleType("gpiozero.pins"),
-                         "gpiozero.pins.lgpio": lgpio_pins}.items():
+                         "gpiozero.pins.lgpio": lgpio_pins, "lgpio": lgpio}.items():
         monkeypatch.setitem(sys.modules, name, module)
-    monkeypatch.setitem(sys.modules, "lgpio", types.ModuleType("lgpio"))
     monkeypatch.delenv("EXOGLOVE_GPIOCHIP", raising=False)
     monkeypatch.delenv("GPIOZERO_PIN_FACTORY", raising=False)
     monkeypatch.delenv("LG_WD", raising=False)
@@ -38,7 +81,7 @@ def relay_ctrl(monkeypatch):
     spec = importlib.util.spec_from_file_location("relay_ctrl_under_test", RELAY_CTRL)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    module.LGPIOFactory = lgpio_pins.LGPIOFactory
+    module.lgpio, module.LGPIOFactory = lgpio, lgpio_pins.LGPIOFactory
     return module
 
 
@@ -92,12 +135,15 @@ def test_environment_variable_forces_the_chip(relay_ctrl, monkeypatch):
 
 
 def test_relay_and_button_use_the_lgpio_factory_of_the_header_chip(relay_ctrl, monkeypatch):
+    # Raspberry Pi OS' LGPIOFactory ignores chip=15 and opens gpiochip0, which does not
+    # exist on that Pi: the service failed with "can not open gpiochip"
     fake_chips(monkeypatch, relay_ctrl, PI5_CHIPS)
     relay = relay_ctrl.RelayControl()
 
-    relay_ctrl.LGPIOFactory.assert_called_once_with(chip=15)
-    factory = relay_ctrl.LGPIOFactory.return_value
-    assert relay_ctrl.OutputDevice.call_args.kwargs["pin_factory"] is factory
+    factory = relay_ctrl.OutputDevice.call_args.kwargs["pin_factory"]
+    assert isinstance(factory, relay_ctrl.LGPIOFactory)
+    assert factory.chip == 15 and relay_ctrl.lgpio.opened == [15]
+    assert factory.local_setup_done and factory.pin_class.__name__ == "LGPIOPin"
     assert relay_ctrl.Button.call_args.kwargs["pin_factory"] is factory
     assert relay.is_ON
 
@@ -111,8 +157,10 @@ def test_missing_header_chip_fails_with_the_chips_found(relay_ctrl, monkeypatch)
 
 def test_lgpio_open_error_is_reported_with_the_chip(relay_ctrl, monkeypatch):
     fake_chips(monkeypatch, relay_ctrl, PI5_CHIPS)
-    relay_ctrl.LGPIOFactory.side_effect = OSError("can not open gpiochip")
-    with pytest.raises(RuntimeError, match="/dev/gpiochip15.*can not open gpiochip"):
+    relay_ctrl.lgpio.existing_chips = set()
+    monkeypatch.setattr(relay_ctrl.os, "open", mock.Mock(side_effect=PermissionError(13, "Permission denied")))
+    with pytest.raises(RuntimeError, match=r"/dev/gpiochip15.*can not open gpiochip "
+                                           r"\(O_RDWR open: Permission denied; uid=\d+ gid=\d+ groups="):
         relay_ctrl.RelayControl()
 
 

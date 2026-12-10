@@ -181,7 +181,7 @@ Los tests automáticos no necesitan el hardware: sustituyen el ODrive, el BLE y 
 | [control/tests/test_noraxon_*.py](control/tests/) | Registro EMG Noraxon contra un servidor MR4 simulado |
 | [control/tests/test_motor_swap.py](control/tests/test_motor_swap.py) | Intercambio de motores: la configuración y los comandos BLE siguen al rol, recalibración completa, caso de un solo motor, peticiones concurrentes y apagado |
 | [control/tests/test_exoglove_core.py](control/tests/test_exoglove_core.py) | Resto del controlador: setpoints, estado para las interfaces, watchdog, EMG, ingesta y relé |
-| [control/tests/test_relay_ctrl.py](control/tests/test_relay_ctrl.py) | Búsqueda del gpiochip de los 40 pines por su etiqueta (p. ej. `gpiochip15` en la Pi 5), `EXOGLOVE_GPIOCHIP`, carga de lgpio desde un directorio de trabajo sin escritura (servicio) y errores claros en vez de caer a RPi.GPIO |
+| [control/tests/test_relay_ctrl.py](control/tests/test_relay_ctrl.py) | Búsqueda del gpiochip de los 40 pines por su etiqueta (p. ej. `gpiochip15` en la Pi 5), `EXOGLOVE_GPIOCHIP`, uso de ese chip también con el gpiozero de Raspberry Pi OS (que ignora el chip indicado), carga de lgpio desde un directorio de trabajo sin escritura (servicio) y errores claros en vez de caer a RPi.GPIO |
 | [control/tests/test_tk_interface.py](control/tests/test_tk_interface.py) | Ventana Tkinter sobre el controlador (necesita pantalla; sin ella se omite en local) |
 | [frontend/tests/test_web_app.py](frontend/tests/test_web_app.py) | Interfaz web: página, API, validación de datos y comando del túnel SSH |
 
