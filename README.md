@@ -42,6 +42,13 @@ La carpeta [control/](control/) contiene la lógica de supervisión y operación
 - manejo de señales de relé y seguridad,
 - scripts para pruebas, medición de desempeño y análisis de datos.
 
+Conexionado del relé en la Raspberry Pi 5 ([control/relay_ctrl.py](control/relay_ctrl.py), numeración BCM de `gpiozero`):
+
+| Señal | GPIO (BCM) | Pin físico | Notas |
+|---|---|---|---|
+| Relé (alimentación del ODrive) | GPIO4 | 7 | Activo a nivel bajo; se enciende al arrancar la app y se apaga en el apagado seguro |
+| Botón de encendido/apagado | GPIO17 | 11 | Contra GND, con pull-up interno. No usar GPIO3 (pin 5): es SCL del bus I2C, activo por defecto |
+
 ### 2. Interfaz de supervisión
 
 La lógica de supervisión está separada de la interfaz gráfica:

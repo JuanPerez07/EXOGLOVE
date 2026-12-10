@@ -8,7 +8,7 @@ from signal import pause
 
 class RelayControl:
     # PINOUT CONFIG
-    BUTTON_PIN = 3
+    BUTTON_PIN = 17 # switched to gpio 17 as gpio 3 is SCL in I2C bus by default 
     RELAY_PIN = 4
     
     # constructor: relay works low-active and initially is OFF
