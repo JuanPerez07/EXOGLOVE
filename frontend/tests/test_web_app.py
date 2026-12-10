@@ -154,6 +154,37 @@ def test_page_has_the_rearm_button(client):
     assert 'id="rearm-btn"' in page
 
 
+# --- manual commands (simulated BLE master) -----------------------------------------
+def test_command_through_the_api_moves_the_motor(client, controller):
+    drive = calibrate(controller)
+    response = client.post("/api/command", json={"command": "0010"})
+    assert response.status_code == 200 and response.get_json()["ok"] is True
+    assert drive.axis0.controller.input_vel == -15.0
+    assert response.get_json()["state"]["last_msg_source"] == "UI"
+    assert client.post("/api/command", json={"command": "0000"}).status_code == 200
+    assert drive.axis0.controller.input_vel == 0.0
+
+
+@pytest.mark.parametrize("body", [{}, {"command": "0011"}, {"command": 1}, {"command": None}])
+def test_invalid_command_is_rejected(client, controller, body):
+    drive = calibrate(controller)
+    assert client.post("/api/command", json=body).status_code == 400
+    assert drive.axis0.controller.input_vel == drive.axis1.controller.input_vel == 0.0
+
+
+def test_command_without_calibrated_motor_answers_conflict(client):
+    assert client.post("/api/command", json={"command": "0100"}).status_code == 409
+    assert client.post("/api/command", json={"command": "0000"}).status_code == 200
+
+
+def test_page_has_the_command_buttons_and_the_repeat_period(client):
+    page = client.get("/").get_data(as_text=True)
+    assert 'id="stop-btn"' in page and 'class="manual-buttons"' in page
+    assert f"window.EXOGLOVE_REPEAT_MS = {web.MANUAL_REPEAT_MS}" in page
+    # a held button must be resent well before the watchdog of the controller fires
+    assert web.MANUAL_REPEAT_MS / 1000 < core.WATCHDOG_THRES / 2
+
+
 # --- EMG and cloud ----------------------------------------------------------------
 def test_emg_and_ingest_actions_call_the_controller(client, controller, monkeypatch):
     calls = []

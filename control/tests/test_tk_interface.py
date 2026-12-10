@@ -121,6 +121,58 @@ def test_rearm_button_asks_for_confirmation(app, controller, monkeypatch):
     assert requested == []
 
 
+def test_command_buttons_follow_the_calibration(app, controller):
+    assert all(str(button.cget("state")) == tk.DISABLED for button, _ in app.manual_buttons.values())
+    calibrate(controller)
+    pump(app)
+    assert all(str(button.cget("state")) == tk.NORMAL for button, _ in app.manual_buttons.values())
+    assert [app.manual_buttons[c][0].cget("text").split()[0] for c in ("0010", "0001", "0100", "1000")] == \
+        ["PRN", "SUP", "OPN", "CLS"]
+
+
+def test_holding_a_command_button_repeats_it_and_the_release_stops(app, controller):
+    drive = calibrate(controller)
+    pump(app)
+    sent = []
+    original = controller.send_manual_command
+    controller.send_manual_command = lambda code: sent.append(code) or original(code)
+    app.manual_press("0001")
+    assert drive.axis0.controller.input_vel == 15.0
+    app._repeat_manual_command()  # as the Tk timer would, every MANUAL_REPEAT_MS
+    app.manual_press("0100")      # a second button while one is held is ignored
+    app.manual_release()
+    assert sent == ["0001", "0001", "0000"]
+    assert drive.axis0.controller.input_vel == 0.0
+    app.manual_release()          # nothing held: nothing sent
+    assert sent == ["0001", "0001", "0000"]
+
+
+def test_disabled_command_button_sends_nothing(app, controller):
+    app.manual_press("0001")  # no calibrated motor: button disabled
+    assert app._held_command is None
+    assert controller.last_msg is None
+
+
+def test_losing_the_motor_releases_the_held_command(app, controller):
+    drive = calibrate(controller)
+    pump(app)
+    app.manual_press("0001")
+    controller.handle_odrive_lost(drive, DeviceLostException())
+    pump(app)
+    assert app._held_command is None
+    assert str(app.manual_buttons["0001"][0].cget("state")) == tk.DISABLED
+
+
+def test_stop_button_sends_the_stop_command(app, controller):
+    drive = calibrate(controller)
+    pump(app)
+    app.manual_press("1000")
+    assert drive.axis1.controller.input_vel == -1.0
+    app.manual_stop()
+    assert drive.axis1.controller.input_vel == 0.0
+    assert controller.last_msg == "0000"
+
+
 def test_sliders_reach_the_controller(app, controller):
     app.dynamic_setpoint_axis0.set(12.5)
     app.dynamic_setpoint_axis1.set(2.0)

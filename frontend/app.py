@@ -29,6 +29,8 @@ API (POST bodies are JSON, Content-Type: application/json):
     POST /api/setpoint         {"role": "wrist"|"hand", "value": float}
     POST /api/swap             exchange the motors (full recalibration)
     POST /api/rearm            re-arm the ODrive: relay power cycle, reconnection, full calibration
+    POST /api/command          {"command": "0001"|"0010"|"0100"|"1000"|"0000"} simulate a command of
+                               the BLE master (repeat it every MANUAL_REPEAT_MS while held, "0000" on release)
     POST /api/emg/start        start the Noraxon EMG recording
     POST /api/emg/stop         finish and save the EMG recording
     POST /api/ingest           upload the saved sessions to the cloud
@@ -51,6 +53,7 @@ import exoglove_core as core  # noqa: E402
 DEFAULT_HOST = "127.0.0.1"  # reachable through `ssh -L`, not from the network
 DEFAULT_PORT = 8000
 STATE_POLL_MS = 500  # refresh period of the page
+MANUAL_REPEAT_MS = 200  # resend period of a held command button (< core.WATCHDOG_THRES)
 
 ROLE_BY_KEY = {key: role for role, key in core.ROLE_KEY.items()}
 
@@ -71,7 +74,7 @@ def create_app(controller):
 
     @app.get("/")
     def index():
-        return render_template("index.html", poll_ms=STATE_POLL_MS)
+        return render_template("index.html", poll_ms=STATE_POLL_MS, repeat_ms=MANUAL_REPEAT_MS)
 
     @app.get("/health")
     def health():
@@ -106,6 +109,15 @@ def create_app(controller):
     @app.post("/api/rearm")
     def rearm():
         return answer(controller.request_rearm())
+
+    @app.post("/api/command")
+    def command():
+        body = request.get_json(silent=True) or {}
+        try:
+            ok = controller.send_manual_command(str(body.get("command", "")))
+        except ValueError:
+            return jsonify({"ok": False, "error": "expected {\"command\": \"0001\"|\"0010\"|\"0100\"|\"1000\"|\"0000\"}"}), 400
+        return answer(ok)
 
     @app.post("/api/emg/start")
     def emg_start():

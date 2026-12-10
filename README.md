@@ -64,6 +64,7 @@ Las dos interfaces ofrecen:
 - el setpoint de cada rol: velocidad de la muñeca (0–20 rev/s) y posición de la mano (0–5 rev),
 - el botón de intercambio de motores,
 - el botón de rearme del ODrive tras una desconexión,
+- botones de comandos manuales que simulan el mando físico (ver abajo),
 - el inicio y fin de la grabación EMG Noraxon y la ingesta cloud de las sesiones guardadas,
 - el apagado seguro al cerrar: los dos motores en IDLE, la sesión EMG guardada y el relé (alimentación) apagado.
 
@@ -114,6 +115,30 @@ El rearme **es siempre manual**: la app nunca vuelve a alimentar la placa por s�
 
 Si el ODrive no aparece, se indica en el estado y el rearme se puede repetir. El botón también sirve si el ODrive no se encontró al arrancar: la búsqueda inicial ya no espera indefinidamente, sino 30 s. Sin relé disponible, el rearme solo busca la placa y hay que alimentarla a mano. El rearme y el intercambio no se pueden pedir mientras hay una calibración en curso.
 
+#### Comandos manuales (simulación del mando BLE)
+
+Para ajustar o mover un motor sin el mando físico (pruebas de control, nuevas calibraciones), cada rol tiene los mismos botones que el panel del Arduino, con su etiqueta del OLED y su código BLE:
+
+| Rol | Botones | Código |
+|---|---|---|
+| Muñeca | `PRN` · `SUP` | `0010` · `0001` |
+| Mano | `OPN` · `CLS` | `0100` · `1000` |
+
+Funcionan igual que el mando:
+- se **mantienen pulsados** para mover el motor y al soltarlos se envía `0000`, que lo para; también se pueden accionar con el teclado (espacio o Enter);
+- la velocidad es el setpoint del slider del rol, y el comando va al motor que ejecuta el rol (sigue al intercambio M0 ⇄ M1);
+- la interfaz repite el comando cada 200 ms mientras se mantiene pulsado; si deja de llegar (navegador cerrado, túnel SSH caído), el watchdog para el motor en 0,75 s;
+- el botón *STOP (0000)* para los dos motores;
+- los botones de un rol solo están activos cuando su motor está calibrado; nunca durante una calibración, un intercambio o con el ODrive desconectado.
+
+Si el mando también está conectado y con ENABLE activo:
+- mientras se mantiene un botón de la interfaz, se ignoran los `0000` que el mando envía cada 250 ms sin ningún botón pulsado;
+- un botón pulsado en el mando físico **tiene siempre prioridad**: los comandos de la interfaz se rechazan hasta 0,75 s después del último comando del mando.
+
+La etiqueta de la web indica si el último comando llegó por BLE o desde la interfaz.
+
+El watchdog ahora olvida el último comando al parar los motores. Así, si el mismo comando vuelve a llegar después, el motor se mueve otra vez; antes se quedaba parado hasta recibir un comando distinto.
+
 #### Uso desde el portátil por SSH (Pi sin monitor)
 
 **Opción recomendada: interfaz web con túnel SSH.** No hace falta instalar nada en el portátil.
@@ -145,6 +170,7 @@ API JSON (los `POST` exigen `Content-Type: application/json`; responden `{"ok": 
 | `POST /api/setpoint` | `{"role": "wrist" \| "hand", "value": número}` (se limita al rango del rol) |
 | `POST /api/swap` | Intercambiar motores y recalibrar |
 | `POST /api/rearm` | Rearmar el ODrive: ciclo de alimentación con el relé, reconexión y calibración completa |
+| `POST /api/command` | `{"command": "0001" \| "0010" \| "0100" \| "1000" \| "0000"}`: simula un comando del mando BLE (hay que repetirlo cada 200 ms mientras dure y enviar `0000` al terminar; `409` si el rol no tiene motor calibrado o el mando está enviando un comando) |
 | `POST /api/emg/start` · `POST /api/emg/stop` | Iniciar / finalizar la grabación EMG |
 | `POST /api/ingest` | Subir a la nube las sesiones EMG guardadas |
 
@@ -220,10 +246,11 @@ Los tests automáticos no necesitan el hardware: sustituyen el ODrive, el BLE y 
 | [control/tests/test_noraxon_*.py](control/tests/) | Registro EMG Noraxon contra un servidor MR4 simulado |
 | [control/tests/test_motor_swap.py](control/tests/test_motor_swap.py) | Intercambio de motores: la configuración de control y los comandos BLE siguen al rol, la calibración de cada motor se queda en su salida, recalibración completa, caso de un solo motor, peticiones concurrentes y apagado |
 | [control/tests/test_odrive_rearm.py](control/tests/test_odrive_rearm.py) | Desconexión del ODrive (USB o alimentación): detección, corte del relé, interrupción de la calibración, BLE y watchdog sin fallos; rearme con ciclo del relé, reconexión, recalibración con la asignación actual, reintento y apagado durante el rearme |
+| [control/tests/test_manual_commands.py](control/tests/test_manual_commands.py) | Comandos manuales: mueven igual que el mando BLE, siguen al rol tras el intercambio, validación de códigos, convivencia con el mando (sus `0000` no paran un comando mantenido y sus comandos reales tienen prioridad) y watchdog |
 | [control/tests/test_exoglove_core.py](control/tests/test_exoglove_core.py) | Resto del controlador: setpoints, estado para las interfaces, watchdog, EMG, ingesta y relé |
 | [control/tests/test_relay_ctrl.py](control/tests/test_relay_ctrl.py) | Búsqueda del gpiochip de los 40 pines por su etiqueta (p. ej. `gpiochip15` en la Pi 5), `EXOGLOVE_GPIOCHIP`, uso de ese chip también con el gpiozero de Raspberry Pi OS (que ignora el chip indicado), carga de lgpio desde un directorio de trabajo sin escritura (servicio) y errores claros en vez de caer a RPi.GPIO |
 | [control/tests/test_tk_interface.py](control/tests/test_tk_interface.py) | Ventana Tkinter sobre el controlador (necesita pantalla; sin ella se omite en local) |
-| [frontend/tests/test_web_app.py](frontend/tests/test_web_app.py) | Interfaz web: página, API (incluido el rearme), validación de datos y comando del túnel SSH |
+| [frontend/tests/test_web_app.py](frontend/tests/test_web_app.py) | Interfaz web: página, API (incluidos el rearme y los comandos manuales), validación de datos y comando del túnel SSH |
 
 Ejecución local (Python 3.10, como el entorno `exoglove`):
 ```bash

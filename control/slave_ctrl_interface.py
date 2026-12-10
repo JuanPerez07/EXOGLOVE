@@ -13,6 +13,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from exoglove_core import (ExogloveController, MOTOR_STATUS, ROLE_WRIST, ROLE_HAND, ROLE_SETPOINT,
+                           ROLE_PANEL_BUTTONS, BLE_COMMANDS, STOP_COMMAND,
                            NORAXON_DEFAULT_IP, NORAXON_DEFAULT_PORT)
 
 INTERFACE_SIZE = "1600x1000"
@@ -25,6 +26,7 @@ FONT_SIZE = {
     "sp_value": 15
 }
 GUI_POLL_MS = 100  # period of the event queue processing
+MANUAL_REPEAT_MS = 200  # resend period of a held command button (< exoglove_core.WATCHDOG_THRES)
 # -----------------------------------------------------------------------------
 # Main Application Class
 # -----------------------------------------------------------------------------
@@ -50,6 +52,11 @@ class ExogloveApp:
         self.axis1_status = self.controller.motor_status[ROLE_HAND]
         self.axis0_indicator = None
         self.axis1_indicator = None
+
+        # Manual commands (simulated BLE master): code -> (button, role) and the held one
+        self.manual_buttons = {}
+        self._held_command = None
+        self._held_job = None
 
         # --- Build the GUI ---
         self._build_gui()
@@ -106,6 +113,10 @@ class ExogloveApp:
                                        state=tk.NORMAL if self.controller.rearm_available else tk.DISABLED)
         self.rearm_button.pack(side=tk.LEFT, padx=5)
 
+        # Stop of the manual commands (same as releasing a held command button)
+        self.stop_button = ttk.Button(indicators_frame, text="STOP (0000)", command=self.manual_stop)
+        self.stop_button.pack(side=tk.LEFT, padx=(40, 5))
+
         # ========== Wrist role Setpoint Slider ==========
         self.title_label_axis0 = ttk.Label(main_frame, text=self._slider_title(ROLE_WRIST), font=("Arial", FONT_SIZE["title"]))
         self.title_label_axis0.pack(pady=(20, 0))
@@ -123,6 +134,7 @@ class ExogloveApp:
         # Setpoint Value Label for Axis0
         self.value_label_axis0 = ttk.Label(main_frame, text=f"Current value = {self.dynamic_setpoint_axis0.get():.2f}", font=("Arial", FONT_SIZE["sp_value"]))
         self.value_label_axis0.pack(pady=5)
+        self._build_manual_buttons(main_frame, ROLE_WRIST)
 
         # ========== Hand role Setpoint Slider ==========
         self.title_label_axis1 = ttk.Label(main_frame, text=self._slider_title(ROLE_HAND), font=("Arial", FONT_SIZE["title"]))
@@ -141,6 +153,7 @@ class ExogloveApp:
         # Setpoint Value Label for Axis1
         self.value_label_axis1 = ttk.Label(main_frame, text=f"Current value = {self.dynamic_setpoint_axis1.get():.2f}", font=("Arial", FONT_SIZE["sp_value"]))
         self.value_label_axis1.pack(pady=5)
+        self._build_manual_buttons(main_frame, ROLE_HAND)
 
         # ========== Noraxon EMG register ==========
         emg_frame = ttk.Frame(main_frame)
@@ -189,6 +202,62 @@ class ExogloveApp:
         """Enables the swap / re-arm buttons from the controller state (GUI thread only)."""
         self.swap_button.config(state=tk.NORMAL if self.controller.swap_available else tk.DISABLED)
         self.rearm_button.config(state=tk.NORMAL if self.controller.rearm_available else tk.DISABLED)
+        self.refresh_manual_buttons()
+
+    # ---------------------------------------------------------------------
+    # Manual commands: simulate the buttons of the physical interface (BLE master)
+    # ---------------------------------------------------------------------
+    def _build_manual_buttons(self, parent, role):
+        """Hold-to-move buttons of a role, with the labels of the physical interface."""
+        frame = ttk.Frame(parent)
+        frame.pack(pady=(0, 5))
+        ttk.Label(frame, text="Hold to move:").pack(side=tk.LEFT, padx=5)
+        for code, label in ROLE_PANEL_BUTTONS[role]:
+            button = ttk.Button(frame, text=f"{label} ({code}) - {BLE_COMMANDS[code][2]}", state=tk.DISABLED)
+            button.pack(side=tk.LEFT, padx=5)
+            # press/release instead of command: Tk delivers the release to the pressed button
+            # even if the pointer has left it
+            button.bind("<ButtonPress-1>", lambda event, c=code: self.manual_press(c))
+            button.bind("<ButtonRelease-1>", lambda event: self.manual_release())
+            self.manual_buttons[code] = (button, role)
+
+    def refresh_manual_buttons(self):
+        """Enables the command buttons of the roles attached to a calibrated motor."""
+        for code, (button, role) in self.manual_buttons.items():
+            available = self.controller.role_motor(role) is not None
+            button.config(state=tk.NORMAL if available else tk.DISABLED)
+            if not available and self._held_command == code:
+                self.manual_release()
+
+    def manual_press(self, code):
+        """A command button was pressed: send its command and repeat it while held."""
+        button, _ = self.manual_buttons[code]
+        if button.instate([tk.DISABLED]) or self._held_command is not None:
+            return
+        self._held_command = code
+        self._repeat_manual_command()
+
+    def _repeat_manual_command(self):
+        # faster than the watchdog of the controller, which stops the motors without commands
+        if self._held_command is None:
+            return
+        self.controller.send_manual_command(self._held_command)
+        self._held_job = self.root.after(MANUAL_REPEAT_MS, self._repeat_manual_command)
+
+    def manual_release(self):
+        """The held command button was released: stop repeating and stop the motors."""
+        if self._held_command is None:
+            return
+        self._held_command = None
+        if self._held_job is not None:
+            self.root.after_cancel(self._held_job)
+            self._held_job = None
+        self.controller.send_manual_command(STOP_COMMAND)
+
+    def manual_stop(self):
+        """STOP button: same as the master with no button pressed ("0000")."""
+        self.manual_release()
+        self.controller.send_manual_command(STOP_COMMAND)
 
     # ---------------------------------------------------------------------
     # Noraxon EMG register & cloud ingestion
@@ -248,6 +317,8 @@ class ExogloveApp:
             self.update_motor_indicator(0, message['axis0_status'])
         if 'axis1_status' in message:
             self.update_motor_indicator(1, message['axis1_status'])
+        if 'axis0_status' in message or 'axis1_status' in message:
+            self.refresh_manual_buttons()
         if 'ingest_done' in message:
             self.ingest_button.config(state=tk.NORMAL)
         if 'emg_stopped' in message:
@@ -269,6 +340,7 @@ class ExogloveApp:
 
     def on_closing(self):
         """Handles graceful shutdown when the window is closed."""
+        self.manual_release()
         self.controller.shutdown()
         self.root.destroy()
 

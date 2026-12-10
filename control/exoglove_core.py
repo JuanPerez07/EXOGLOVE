@@ -88,6 +88,13 @@ BLE_COMMANDS = {
     "0100": (ROLE_HAND, +1, "Flexion"),
     "1000": (ROLE_HAND, -1, "Extension"),
 }
+STOP_COMMAND = "0000"  # no button pressed: both motors stopped
+# Buttons of the physical interface (master_com.ino, left to right after ENABLE) per role:
+# (command, OLED label). The interfaces offer the same ones to simulate the master.
+ROLE_PANEL_BUTTONS = {
+    ROLE_WRIST: (("0010", "PRN"), ("0001", "SUP")),
+    ROLE_HAND: (("0100", "OPN"), ("1000", "CLS")),
+}
 
 REARM_HINT = "press 'Re-arm ODrive' to power it again and recalibrate"
 
@@ -144,7 +151,11 @@ class ExogloveController:
 
         # --- BLE ---
         self.last_msg = None
+        self.last_msg_source = None  # "BLE" (master) or "UI" (simulated from an interface)
         self.last_msg_time = time.time()
+        self._command_lock = threading.Lock()  # BLE thread and interface threads
+        self._manual_until = 0.0  # an interface holds a simulated command until this time
+        self._ble_active_until = 0.0  # the master sent a real command: simulated ones refused
 
         # --- Noraxon EMG register & cloud ingestion ---
         self.emg_register = NoraxonRegister(noraxon_ip, noraxon_port, status_callback=self.update_status)
@@ -220,6 +231,9 @@ class ExogloveController:
                 "max": sp["max"],
                 "unit": sp["unit"],
                 "mode": sp["mode"],
+                "commands": [{"code": code, "label": label, "name": BLE_COMMANDS[code][2]}
+                             for code, label in ROLE_PANEL_BUTTONS[role]],
+                "manual_available": self.manual_available(role),
             })
         return {
             "status": status,
@@ -235,6 +249,7 @@ class ExogloveController:
             "emg": {"recording": self.emg_register.is_recording, "stopping": self.emg_stopping},
             "ingest": {"running": self.ingest_running},
             "last_ble_msg": self.last_msg,
+            "last_msg_source": self.last_msg_source,
         }
 
     # ---------------------------------------------------------------------
@@ -577,20 +592,64 @@ class ExogloveController:
         time.sleep(IDLE_SETTLE_TIME)
 
     # ---------------------------------------------------------------------
-    # BLE commands and watchdog
+    # Motor commands (BLE master and simulated from the interfaces) and watchdog
     # ---------------------------------------------------------------------
     def rx_handler(self, value, options):
-        """Callback for BLE messages. Runs in the BLE thread."""
+        """Callback for BLE messages. Runs in the BLE thread.
+        While a command simulated from an interface is being held, the idle messages of the
+        master ("0000", sent every 250 ms while ENABLE is on) are ignored; a real command of
+        the master (a pressed button) always wins and blocks the simulated ones for a while."""
         msg = bytes(value).decode("utf-8").strip()
+        now = time.time()
+        with self._command_lock:
+            if msg in BLE_COMMANDS:
+                self._manual_until = 0.0  # the physical interface takes over
+                self._ble_active_until = now + WATCHDOG_THRES
+            elif now < self._manual_until:
+                return  # idle message of the master while an interface holds a command
+            self._apply_command(msg, "BLE")
 
+    def send_manual_command(self, msg):
+        """Simulates a command of the master from an interface (same codes as BLE: "0001"
+        supination, "0010" pronation, "0100" open, "1000" close, "0000" stop).
+        The interface must repeat it faster than WATCHDOG_THRES while the button is held
+        (the watchdog stops the motors otherwise) and send "0000" on release.
+        Raises ValueError for an unknown code. Returns False (motors untouched) when the
+        role of the command is not attached to a calibrated motor or while the master is
+        sending a real command; "0000" is always applied."""
+        if msg != STOP_COMMAND and msg not in BLE_COMMANDS:
+            raise ValueError(f"unknown command {msg!r}")
+        now = time.time()
+        with self._command_lock:
+            if msg == STOP_COMMAND:
+                self._manual_until = 0.0
+            else:
+                role = BLE_COMMANDS[msg][0]
+                if self.role_motor(role) is None or now < self._ble_active_until:
+                    return False
+                self._manual_until = now + WATCHDOG_THRES
+            self._apply_command(msg, "UI")
+        return True
+
+    def role_motor(self, role):
+        """ODrive axis attached to the role, or None while it is not calibrated / detached."""
+        return self.m1 if role == ROLE_WRIST else self.m2
+
+    def manual_available(self, role):
+        """A simulated command of the role would move its motor now."""
+        return self.role_motor(role) is not None and time.time() >= self._ble_active_until
+
+    def _apply_command(self, msg, source):
+        """Applies a 4-char command to the motors (caller holds _command_lock)."""
         new_vel = {ROLE_WRIST: 0.0, ROLE_HAND: 0.0}
         command = BLE_COMMANDS.get(msg)
         if command:
             role, direction, name = command
             new_vel[role] = direction * self.get_setpoint(role)
-            print(f'>>> {name} cmd sent! (vel = {new_vel[role]:.2f})')
-        else:
-            print('>>> Motor stopped!')
+            if self.last_msg != msg:
+                print(f'>>> [{source}] {name} cmd sent! (vel = {new_vel[role]:.2f})')
+        elif self.last_msg != msg:
+            print(f'>>> [{source}] Motor stopped!')
 
         drive = self.my_drive
         m1, m2 = self.m1, self.m2  # snapshot: a motor swap may detach them concurrently
@@ -604,26 +663,29 @@ class ExogloveController:
             self.on_drive_error(drive, e)  # board lost: the BLE server keeps running
 
         self.last_msg = msg
+        self.last_msg_source = source
         self.last_msg_time = time.time()
 
     def watchdog_task(self):
-        """Background task to stop the motors if no BLE messages are received."""
+        """Background task to stop the motors if no command (BLE or interface) is received."""
         while not self.shutdown_event.is_set():
             if self.last_msg_time is not None:
                 elapsed = time.time() - self.last_msg_time
                 if elapsed > WATCHDOG_THRES:
-                    drive = self.my_drive
-                    m1, m2 = self.m1, self.m2  # snapshot: a motor swap may detach them concurrently
-                    try:
-                        if m1 and m1.controller.input_vel != 0.0:
-                            m1.controller.input_vel = 0.0
-                            print(f"⏱️ WATCHDOG activated -> {self.role_label(ROLE_WRIST)} stopped")
-                        if m2 and m2.controller.input_vel != 0.0:
-                            m2.controller.input_vel = 0.0
-                            print(f"⏱️ WATCHDOG activated -> {self.role_label(ROLE_HAND)} stopped")
-                    except Exception as e:
-                        self.on_drive_error(drive, e)  # the watchdog must survive a lost board
-                    self.last_msg_time = None
+                    with self._command_lock:
+                        drive = self.my_drive
+                        m1, m2 = self.m1, self.m2  # snapshot: a motor swap may detach them concurrently
+                        try:
+                            if m1 and m1.controller.input_vel != 0.0:
+                                m1.controller.input_vel = 0.0
+                                print(f"⏱️ WATCHDOG activated -> {self.role_label(ROLE_WRIST)} stopped")
+                            if m2 and m2.controller.input_vel != 0.0:
+                                m2.controller.input_vel = 0.0
+                                print(f"⏱️ WATCHDOG activated -> {self.role_label(ROLE_HAND)} stopped")
+                        except Exception as e:
+                            self.on_drive_error(drive, e)  # the watchdog must survive a lost board
+                        self.last_msg_time = None
+                        self.last_msg = None  # the same command, if it comes again, moves the motor again
             time.sleep(0.1)
 
     # ---------------------------------------------------------------------

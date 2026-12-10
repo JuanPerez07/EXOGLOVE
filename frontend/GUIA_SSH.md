@@ -137,6 +137,7 @@ python frontend/app.py [--noraxon-ip IP] [--noraxon-port PUERTO] [--port PUERTO]
   - mano: posición, 0–5 rev.
 - **Swap motors (M0 ⇄ M1)**: intercambia qué motor ejecuta cada rol. Para los dos motores y repite la calibración completa (unos 32 s por motor). Está desactivado mientras se calibra. La calibración de cada motor (`motor`/`encoder` del JSON) se queda en su salida; solo se mueve el control (`controller`).
 - **Re-arm ODrive**, en la tarjeta *Status*: tras quitar el USB o cortar la alimentación del ODrive, apaga el relé 3 s, lo vuelve a encender, espera a la placa y repite la calibración completa con la asignación actual. Pide confirmación y está desactivado mientras se calibra.
+- **Comandos manuales**: en cada rol, los botones del mando físico (`PRN`/`SUP` para la muñeca y `OPN`/`CLS` para la mano). **Mantenlos pulsados** para mover el motor con el setpoint del slider y suéltalos para pararlo. *STOP (0000)* para los dos. Solo están activos con el motor del rol calibrado. Si el mando físico envía un comando, el mando tiene prioridad.
 - **Noraxon EMG register**: iniciar/finalizar la grabación EMG y *Ingesta cloud* de las sesiones guardadas.
 - **Event log**: últimos 50 mensajes de estado con su hora.
 
@@ -162,6 +163,7 @@ Al arrancar, la app busca el ODrive y calibra los dos motores (unos 64 s). Duran
 | `ODrive disconnected (…): power cut for safety` y los dos roles en `DISCONNECTED` | Se perdió el ODrive (USB quitado o alimentación cortada). La app ya ha apagado el relé. Resuelve la causa (p. ej. vibración de un motor), deja el guante en posición segura y pulsa **Re-arm ODrive** |
 | `Error re-arming ODrive: ODrive not found after 30 s` | La placa no volvió a aparecer en el USB: revisa el cable USB, la fuente y el relé, y repite el rearme |
 | Un rol queda en rojo tras calibrar | Su motor no está cableado o la calibración falló. Si solo tienes un motor, usa **Swap motors** para que ese motor ejecute el otro rol |
+| Un botón manual no mueve el motor | El rol no está calibrado (indicador no verde), o el mando físico está enviando un comando (tiene prioridad). Si el motor se para solo mientras mantienes el botón, la conexión con la Pi es lenta o se corta y salta el watchdog (0,75 s) |
 | Al cerrar la terminal de golpe los motores siguen activos | Sin `-t` (opción rápida) o si se corta la conexión, la app puede no recibir `Ctrl+C`. Vuelve a entrar y para el proceso: `pkill -INT -f frontend/app.py` (hace el apagado seguro) |
 
 ---
