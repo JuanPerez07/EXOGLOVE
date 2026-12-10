@@ -148,4 +148,4 @@ class RelayControl:
     
     # main loop event
     def run (self):
-        pause()
+        pause()
