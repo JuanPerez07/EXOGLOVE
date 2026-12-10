@@ -132,6 +132,18 @@ Es más lento que la interfaz web, sobre todo con conexiones inestables.
 ### 3. Firmware embedded
 En [arduino_nano/](arduino_nano/) se almacenan los programas para los microcontroladores que participan en la comunicación del sistema, tanto en el lado maestro como en el esclavo.
 
+El mando maestro ([master_com.ino](arduino_nano/master_com.ino)) tiene cinco botones en fila. Todos van contra GND con pull-up interno. De izquierda a derecha:
+
+| Botón | Pin | Acción | Columna OLED |
+|---|---|---|---|
+| ENABLE | D2 | Habilita/deshabilita el envío de comandos | STOP |
+| Pronación | D5 | Muñeca | PRN |
+| Supinación | D6 | Muñeca | SUP |
+| Abrir | D4 | Mano | OPN |
+| Cerrar | D3 | Mano | CLS |
+
+Los dos botones junto a ENABLE mueven la muñeca y los dos de la derecha mueven la mano. La pantalla OLED muestra las columnas en ese mismo orden. El comando BLE no cambia: siempre son 4 bits en el orden CLOSE, OPEN, PRON, SUP (por ejemplo, `1000` = cerrar). Por eso el esclavo y la Raspberry Pi no necesitan cambios.
+
 ### 4. Visión computacional
 La carpeta [vision/](vision/) implementa soluciones basadas en OpenCV y MediaPipe para:
 - detectar manos y puntos de referencia,
