@@ -12,7 +12,8 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "control" / "tests"))  # hardware_fakes
 sys.path.insert(0, str(REPO / "frontend"))
 
-from hardware_fakes import EventRecorder, calibrate, install_hardware_stubs, make_controller  # noqa: E402
+from hardware_fakes import (DeviceLostException, EventRecorder, FakeDrive, calibrate,  # noqa: E402
+                            install_hardware_stubs, make_controller)
 
 install_hardware_stubs()
 import app as web  # noqa: E402  (frontend/app.py)
@@ -50,7 +51,8 @@ def test_index_page_is_served_with_its_assets(client):
 
 
 def test_health_endpoint(client, controller):
-    assert client.get("/health").get_json() == {"ok": True, "odrive_connected": False, "calibrating": False}
+    assert client.get("/health").get_json() == {"ok": True, "odrive_connected": False, "odrive_lost": False,
+                                               "calibrating": False}
     calibrate(controller)
     assert client.get("/health").get_json()["odrive_connected"] is True
 
@@ -115,6 +117,41 @@ def test_swap_during_calibration_answers_conflict(client, controller):
     controller.calibrating.set()
     assert client.post("/api/swap", json={}).status_code == 409
     assert controller.motors_swapped is False
+
+
+# --- ODrive re-arm ----------------------------------------------------------------
+def test_rearm_after_a_loss_reconnects_through_the_api(client, controller, monkeypatch):
+    monkeypatch.setattr(core, "RELAY_OFF_TIME", 0)
+    drive = calibrate(controller)
+    controller.handle_odrive_lost(drive, DeviceLostException())
+    state = client.get("/api/state").get_json()
+    assert state["odrive_connected"] is False and state["odrive_lost"] is True
+    assert state["rearm_available"] is True and state["swap_available"] is False
+    assert client.get("/health").get_json()["odrive_lost"] is True
+
+    new_drive = FakeDrive()
+    monkeypatch.setattr(core.odrive, "find_any", lambda **kwargs: new_drive)
+    response = client.post("/api/rearm", json={})
+    assert response.status_code == 200 and response.get_json()["ok"] is True
+    for t in [t for t in threading.enumerate() if t.name == "ODriveRearm"]:
+        t.join(5)
+    state = client.get("/api/state").get_json()
+    assert state["odrive_connected"] is True and state["odrive_lost"] is False
+    assert state["rearming"] is False and state["swap_available"] is True
+    assert [r["status"] for r in state["roles"]] == ["OK", "OK"]
+    assert controller.m1 is new_drive.axis0
+
+
+def test_rearm_during_calibration_answers_conflict(client, controller):
+    controller.calibrating.set()
+    response = client.post("/api/rearm", json={})
+    assert response.status_code == 409
+    assert response.get_json()["state"]["status"] == "Re-arm not available: calibration in progress"
+
+
+def test_page_has_the_rearm_button(client):
+    page = client.get("/").get_data(as_text=True)
+    assert 'id="rearm-btn"' in page
 
 
 # --- EMG and cloud ----------------------------------------------------------------

@@ -77,9 +77,15 @@ function setPill(element, text, kind) {
 function render(state) {
   lastState = state;
   $("status").textContent = state.status;
-  setPill($("odrive-badge"), state.odrive_connected ? "ODrive: connected" : "ODrive: not connected",
-          state.odrive_connected ? "ok" : "off");
+  if (state.odrive_connected) {
+    setPill($("odrive-badge"), "ODrive: connected", "ok");
+  } else if (state.odrive_lost) {
+    setPill($("odrive-badge"), "ODrive: disconnected (power cut) - re-arm needed", "off");
+  } else {
+    setPill($("odrive-badge"), "ODrive: not connected", "off");
+  }
   $("calib-badge").hidden = !state.calibrating;
+  $("calib-badge").textContent = state.rearming ? "Re-arming…" : "Calibrating…";
   setPill($("ble-badge"), state.last_ble_msg ? `BLE: last command ${state.last_ble_msg}` : "BLE: no command yet",
           "neutral");
 
@@ -98,6 +104,7 @@ function render(state) {
   }
 
   $("swap-btn").disabled = !state.swap_available;
+  $("rearm-btn").disabled = !state.rearm_available;
   $("emg-start-btn").disabled = state.emg.recording || state.emg.stopping;
   $("emg-stop-btn").disabled = !state.emg.recording || state.emg.stopping;
   $("ingest-btn").disabled = state.ingest.running;
@@ -121,7 +128,7 @@ function setOnline() {
 function setOffline() {
   online = false;
   setPill($("connection"), "Disconnected (is the server / SSH tunnel running?)", "off");
-  for (const id of ["swap-btn", "emg-start-btn", "emg-stop-btn", "ingest-btn"]) $(id).disabled = true;
+  for (const id of ["swap-btn", "rearm-btn", "emg-start-btn", "emg-stop-btn", "ingest-btn"]) $(id).disabled = true;
 }
 
 async function poll() {
@@ -154,6 +161,12 @@ action("swap-btn", "/api/swap", (state) => {
   const [a, b] = state ? state.roles : [];
   const after = a && b ? `\n\nAfter the swap: ${a.name} -> ${b.motor}, ${b.name} -> ${a.motor}.` : "";
   return "Both motors will stop (IDLE) and the full calibration sequence will run again." + after;
+});
+action("rearm-btn", "/api/rearm", (state) => {
+  const mapping = state ? ` (${state.roles.map((r) => `${r.name} -> ${r.motor}`).join(", ")})` : "";
+  return "The relay will cut the ODrive power for a few seconds and power it again; then the board " +
+    "is reconnected and the full calibration of both motors runs again" + mapping + ".\n\n" +
+    "Check first that the cause of the cut (e.g. motor vibration) is solved and the glove is in a safe position.";
 });
 action("emg-start-btn", "/api/emg/start");
 action("emg-stop-btn", "/api/emg/stop");

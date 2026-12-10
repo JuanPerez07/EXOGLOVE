@@ -21,6 +21,13 @@
         <span id="calib-badge" class="pill pill-warn" hidden>Calibrating…</span>
         <span id="ble-badge" class="pill pill-neutral">BLE: no command yet</span>
       </div>
+      <div class="actions rearm">
+        <button id="rearm-btn" class="btn" disabled
+                title="Power cycle the ODrive with the relay, reconnect it and re-run the full calibration">
+          Re-arm ODrive
+        </button>
+        <span class="hint">After a USB disconnection or a power cut: powers the board again through the relay and restarts the normal cycle.</span>
+      </div>
     </section>
 
     <section class="card">

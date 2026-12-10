@@ -139,3 +139,6 @@ main {
 }
 .log li { padding: 0.15rem 0; border-bottom: 1px dashed var(--border); }
 .log time { color: var(--muted); margin-right: 0.6rem; }
+
+.actions.rearm { align-items: center; margin-top: 0.75rem; }
+.actions.rearm .hint { margin: 0; }

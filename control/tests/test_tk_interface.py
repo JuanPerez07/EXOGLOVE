@@ -8,7 +8,7 @@ import os
 
 import pytest
 
-from hardware_fakes import calibrate, install_hardware_stubs, make_controller
+from hardware_fakes import DeviceLostException, calibrate, install_hardware_stubs, make_controller
 
 tk = pytest.importorskip("tkinter")
 install_hardware_stubs()
@@ -86,6 +86,39 @@ def test_swap_button_requests_the_swap_and_blocks_itself(app, controller, monkey
     app.request_motor_swap()
     assert requested == [True]
     assert str(app.swap_button.cget("state")) == tk.DISABLED
+
+
+def test_rearm_button_is_disabled_while_calibrating_and_after_a_loss_enabled(app, controller):
+    controller.calibrating.set()
+    app.refresh_buttons()
+    assert str(app.rearm_button.cget("state")) == tk.DISABLED
+    controller.calibrating.clear()
+    drive = calibrate(controller)
+    controller.handle_odrive_lost(drive, DeviceLostException())
+    pump(app)
+    assert str(app.rearm_button.cget("state")) == tk.NORMAL
+    assert str(app.swap_button.cget("state")) == tk.DISABLED  # no board, no swap
+    assert app.axis0_status == app.axis1_status == "DISCONNECTED"
+    assert app.status_label.cget("text").startswith("Status: ODrive disconnected")
+
+
+def test_rearm_button_requests_the_rearm_and_blocks_both_buttons(app, controller, monkeypatch):
+    requested = []
+    monkeypatch.setattr(controller, "request_rearm", lambda: requested.append(True) or True)
+    app.rearm_button.config(state=tk.NORMAL)
+    app.swap_button.config(state=tk.NORMAL)
+    app.request_rearm(confirm=False)
+    assert requested == [True]
+    assert str(app.rearm_button.cget("state")) == tk.DISABLED
+    assert str(app.swap_button.cget("state")) == tk.DISABLED
+
+
+def test_rearm_button_asks_for_confirmation(app, controller, monkeypatch):
+    requested = []
+    monkeypatch.setattr(controller, "request_rearm", lambda: requested.append(True) or True)
+    monkeypatch.setattr(sci.messagebox, "askokcancel", lambda *a, **k: False)
+    app.request_rearm()
+    assert requested == []
 
 
 def test_sliders_reach_the_controller(app, controller):

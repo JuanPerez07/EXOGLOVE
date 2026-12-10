@@ -24,10 +24,11 @@ device of the network) only on a trusted network.
 
 API (POST bodies are JSON, Content-Type: application/json):
     GET  /                     page
-    GET  /health               {"ok": true, "odrive_connected": ..., "calibrating": ...}
+    GET  /health               {"ok": true, "odrive_connected": ..., "odrive_lost": ..., "calibrating": ...}
     GET  /api/state            whole state (ExogloveController.snapshot())
     POST /api/setpoint         {"role": "wrist"|"hand", "value": float}
     POST /api/swap             exchange the motors (full recalibration)
+    POST /api/rearm            re-arm the ODrive: relay power cycle, reconnection, full calibration
     POST /api/emg/start        start the Noraxon EMG recording
     POST /api/emg/stop         finish and save the EMG recording
     POST /api/ingest           upload the saved sessions to the cloud
@@ -77,6 +78,7 @@ def create_app(controller):
         return jsonify({
             "ok": True,
             "odrive_connected": controller.my_drive is not None,
+            "odrive_lost": controller.odrive_lost.is_set(),
             "calibrating": controller.calibrating.is_set(),
         })
 
@@ -100,6 +102,10 @@ def create_app(controller):
     @app.post("/api/swap")
     def swap():
         return answer(controller.request_motor_swap())
+
+    @app.post("/api/rearm")
+    def rearm():
+        return answer(controller.request_rearm())
 
     @app.post("/api/emg/start")
     def emg_start():

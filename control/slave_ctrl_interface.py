@@ -8,8 +8,9 @@ without monitor use the web interface instead (frontend/app.py).
 """
 import argparse
 import queue
+import signal
 import tkinter as tk
-from tkinter import ttk
+from tkinter import messagebox, ttk
 
 from exoglove_core import (ExogloveController, MOTOR_STATUS, ROLE_WRIST, ROLE_HAND, ROLE_SETPOINT,
                            NORAXON_DEFAULT_IP, NORAXON_DEFAULT_PORT)
@@ -99,6 +100,12 @@ class ExogloveApp:
                                       state=tk.NORMAL if self.controller.swap_available else tk.DISABLED)
         self.swap_button.pack(side=tk.LEFT, padx=(40, 5))
 
+        # ODrive re-arm: relay power cycle, reconnection and full calibration (after a USB
+        # disconnection or a power cut)
+        self.rearm_button = ttk.Button(indicators_frame, text="Re-arm ODrive", command=self.request_rearm,
+                                       state=tk.NORMAL if self.controller.rearm_available else tk.DISABLED)
+        self.rearm_button.pack(side=tk.LEFT, padx=5)
+
         # ========== Wrist role Setpoint Slider ==========
         self.title_label_axis0 = ttk.Label(main_frame, text=self._slider_title(ROLE_WRIST), font=("Arial", FONT_SIZE["title"]))
         self.title_label_axis0.pack(pady=(20, 0))
@@ -165,6 +172,24 @@ class ExogloveApp:
         if self.controller.request_motor_swap():
             self.swap_button.config(state=tk.DISABLED)
 
+    def request_rearm(self, confirm=True):
+        """Re-arm button callback: power cycles the ODrive and re-runs the full calibration."""
+        if confirm and not messagebox.askokcancel(
+                "Re-arm ODrive",
+                "The relay will cut the ODrive power for a few seconds and power it again; then the board "
+                "is reconnected and the full calibration of both motors runs again.\n\n"
+                "Check first that the cause of the cut (e.g. motor vibration) is solved and the glove is "
+                "in a safe position.", parent=self.root):
+            return
+        if self.controller.request_rearm():
+            self.rearm_button.config(state=tk.DISABLED)
+            self.swap_button.config(state=tk.DISABLED)
+
+    def refresh_buttons(self):
+        """Enables the swap / re-arm buttons from the controller state (GUI thread only)."""
+        self.swap_button.config(state=tk.NORMAL if self.controller.swap_available else tk.DISABLED)
+        self.rearm_button.config(state=tk.NORMAL if self.controller.rearm_available else tk.DISABLED)
+
     # ---------------------------------------------------------------------
     # Noraxon EMG register & cloud ingestion
     # ---------------------------------------------------------------------
@@ -229,8 +254,8 @@ class ExogloveApp:
             self.start_emg_button.config(state=tk.NORMAL)
         if 'mapping_changed' in message:
             self.refresh_role_labels()
-        if 'calibration_done' in message:
-            self.swap_button.config(state=tk.NORMAL)
+        if 'calibration_done' in message or 'odrive_connected' in message:
+            self.refresh_buttons()
 
     def process_gui_queue(self):
         """Processes the pending controller events to update the GUI safely."""

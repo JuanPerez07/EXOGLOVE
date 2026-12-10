@@ -1,8 +1,10 @@
 """
 Tests of the motor swap in exoglove_core.ExogloveController (no GUI): the wrist and
-hand control roles keep their own config (odrive_config.json), setpoint and BLE
-commands, and the physical motor (M0 = axis0, M1 = axis1) each role runs on can be
-exchanged, re-running the full calibration sequence.
+hand control roles keep their own control config (controller block of
+odrive_config.json), setpoint and BLE commands, and the physical motor (M0 = axis0,
+M1 = axis1) each role runs on can be exchanged, re-running the full calibration
+sequence. The calibration config (motor and encoder blocks) stays with the physical
+motor: axisN always gets the one of the axisN block.
 
 The ODrive board is replaced by FakeDrive and the hardware-only packages by stub
 modules (hardware_fakes.py), so the suite runs without the real hardware.
@@ -52,18 +54,27 @@ def send(controller, msg):
     controller.rx_handler(msg.encode(), {})
 
 
-def assert_role_config(axis, role_key):
-    """The axis carries the motor/encoder/controller config of the given role."""
-    cfg = ODRIVE_CONFIG[role_key]
-    for key, value in cfg["motor"]["config"].items():
+def assert_axis_config(axis, axis_key, role_key, config=ODRIVE_CONFIG):
+    """The axis carries the calibration (motor/encoder) config of its own block (axis_key)
+    and the controller config of the role it runs (role_key)."""
+    calib = config[axis_key]
+    for key, value in calib["motor"]["config"].items():
         assert getattr(axis.motor.config, key) == value, key
-    ctrl = cfg["controller"]["config"]
+    for key, value in calib["encoder"]["config"].items():
+        if key != "pre_calibrated":
+            assert getattr(axis.encoder.config, key) == value, key
+    ctrl = config[role_key]["controller"]["config"]
     assert axis.controller.config.pos_gain == ctrl["kp"]
     assert axis.controller.config.vel_gain == ctrl["kv"]
     assert axis.controller.config.vel_integrator_gain == ctrl["ki"]
     assert axis.controller.config.control_mode == ctrl["control_mode"]
     assert axis.controller.config.input_mode == ctrl["input_mode"]
     assert axis.encoder.config.pre_calibrated is True
+
+
+def assert_role_config(axis, role_key):
+    """Default mapping: the axis carries the whole block of the role (same key)."""
+    assert_axis_config(axis, role_key, role_key)
 
 
 # --- default mapping --------------------------------------------------------------
@@ -95,7 +106,7 @@ def test_startup_calibration_applies_each_role_config_to_its_default_motor(ready
 
 
 def test_startup_worker_enables_the_swap_after_calibrating(controller, drive, events, monkeypatch):
-    monkeypatch.setattr(core.odrive, "find_any", lambda: drive)
+    monkeypatch.setattr(core.odrive, "find_any", lambda **kwargs: drive)
     monkeypatch.setattr(core, "adapter", None)  # stop the worker before the BLE server
     controller.background_worker()
     assert controller.my_drive is drive
@@ -105,7 +116,7 @@ def test_startup_worker_enables_the_swap_after_calibrating(controller, drive, ev
 
 
 def test_startup_without_odrive_keeps_the_swap_unavailable(controller, events, monkeypatch):
-    monkeypatch.setattr(core.odrive, "find_any", lambda: (_ for _ in ()).throw(RuntimeError("USB")))
+    monkeypatch.setattr(core.odrive, "find_any", lambda **kwargs: (_ for _ in ()).throw(RuntimeError("USB")))
     controller.background_worker()
     assert controller.swap_available is False
     assert not events.has("calibration_done")
@@ -132,11 +143,11 @@ def test_unknown_ble_command_stops_both_motors(ready, drive):
 
 
 # --- swap -------------------------------------------------------------------------
-def test_swap_moves_each_role_config_to_the_other_motor(ready, drive):
+def test_swap_moves_each_role_control_to_the_other_motor(ready, drive):
     ready.motor_swap_task()
     assert ready.motors_swapped is True
-    assert_role_config(drive.axis1, "axis0")  # wrist config now on M1
-    assert_role_config(drive.axis0, "axis1")  # hand config now on M0
+    assert_axis_config(drive.axis1, "axis1", "axis0")  # M1 calibration + wrist control
+    assert_axis_config(drive.axis0, "axis0", "axis1")  # M0 calibration + hand control
     assert ready.m1 is drive.axis1
     assert ready.m2 is drive.axis0
 
@@ -196,6 +207,37 @@ def test_swapping_twice_restores_the_default_mapping(ready, drive):
     assert ready.m1 is drive.axis0 and ready.m2 is drive.axis1
 
 
+def test_calibration_params_stay_with_the_physical_motor(controller, drive, tmp_path, monkeypatch):
+    """With a different calibration per motor, the swap only moves the controller config."""
+    config = json.loads(json.dumps(ODRIVE_CONFIG))
+    config["axis0"]["motor"]["config"]["calibration_current"] = 5.0
+    config["axis1"]["motor"]["config"]["calibration_current"] = 7.5
+    config["axis0"]["motor"]["config"]["resistance_calib_max_voltage"] = 2.0
+    config["axis1"]["motor"]["config"]["resistance_calib_max_voltage"] = 3.0
+    config["axis0"]["encoder"]["config"]["calib_scan_distance"] = 150
+    config["axis1"]["encoder"]["config"]["calib_scan_distance"] = 200
+    path = tmp_path / "odrive_config.json"
+    path.write_text(json.dumps(config))
+    monkeypatch.setattr(core, "ODRIVE_CONFIG_PATH", path)
+
+    calibrate(controller, drive)
+    assert_axis_config(drive.axis0, "axis0", "axis0", config)
+    assert_axis_config(drive.axis1, "axis1", "axis1", config)
+
+    controller.motor_swap_task()
+    assert drive.axis0.motor.config.calibration_current == 5.0   # still the M0 calibration
+    assert drive.axis1.motor.config.calibration_current == 7.5   # still the M1 calibration
+    assert drive.axis1.encoder.config.calib_scan_distance == 200
+    assert drive.axis1.controller.config.control_mode == config["axis0"]["controller"]["config"]["control_mode"]
+    assert drive.axis0.controller.config.control_mode == config["axis1"]["controller"]["config"]["control_mode"]
+    assert_axis_config(drive.axis0, "axis0", "axis1", config)
+    assert_axis_config(drive.axis1, "axis1", "axis0", config)
+
+    controller.motor_swap_task()  # back to the default mapping
+    assert_axis_config(drive.axis0, "axis0", "axis0", config)
+    assert_axis_config(drive.axis1, "axis1", "axis1", config)
+
+
 # --- single motor wired -----------------------------------------------------------
 def test_single_motor_wired_runs_the_swapped_role(controller, drive, events):
     """Only M0 wired: by default the wrist works; after the swap M0 runs the hand."""
@@ -210,7 +252,7 @@ def test_single_motor_wired_runs_the_swapped_role(controller, drive, events):
     assert controller.m2 is drive.axis0      # hand on the wired M0
     assert controller.motor_status == {core.ROLE_WRIST: "ERROR", core.ROLE_HAND: "OK"}
     assert any(s.startswith("Error Wrist (M1): Wrist (M1) calibration error") for s in events.statuses())
-    assert_role_config(drive.axis0, "axis1")
+    assert_axis_config(drive.axis0, "axis0", "axis1")  # M0 calibration + hand control
 
     send(controller, "0100")  # flexion drives M0 under the hand config
     assert drive.axis0.controller.input_vel == 1.0

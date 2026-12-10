@@ -46,7 +46,7 @@ Conexionado del relé en la Raspberry Pi 5 ([control/relay_ctrl.py](control/rela
 
 | Señal | GPIO (BCM) | Pin físico | Notas |
 |---|---|---|---|
-| Relé (alimentación del ODrive) | GPIO4 | 7 | Activo a nivel bajo; se enciende al arrancar la app y se apaga en el apagado seguro |
+| Relé (alimentación del ODrive) | GPIO4 | 7 | Activo a nivel bajo; se enciende al arrancar la app, se apaga si se pierde el ODrive y en el apagado seguro, y se vuelve a encender al rearmar |
 | Botón de encendido/apagado | GPIO17 | 11 | Contra GND, con pull-up interno. No usar GPIO3 (pin 5): es SCL del bus I2C, activo por defecto |
 
 ### 2. Interfaz de supervisión
@@ -55,14 +55,15 @@ La lógica de supervisión está separada de la interfaz gráfica:
 
 | Fichero | Qué contiene |
 |---|---|
-| [control/exoglove_core.py](control/exoglove_core.py) | `ExogloveController`: configuración y calibración del ODrive, intercambio de motores, servidor BLE, watchdog, registro EMG, ingesta cloud y apagado seguro. No depende de ninguna interfaz gráfica. |
+| [control/exoglove_core.py](control/exoglove_core.py) | `ExogloveController`: configuración y calibración del ODrive, intercambio de motores, detección de desconexión y rearme del ODrive, servidor BLE, watchdog, registro EMG, ingesta cloud y apagado seguro. No depende de ninguna interfaz gráfica. |
 | [control/slave_ctrl_interface.py](control/slave_ctrl_interface.py) | Ventana Tkinter. Necesita pantalla: la de la Pi o reenvío X11 (`ssh -Y`). |
 | [frontend/app.py](frontend/app.py) | Interfaz web (Flask) con las mismas funciones. Pensada para la Pi sin monitor. |
 
 Las dos interfaces ofrecen:
-- un indicador de estado por rol (amarillo: inicializando/calibrando, verde: OK, rojo: error) con el motor que lo ejecuta,
+- un indicador de estado por rol (amarillo: inicializando/calibrando, verde: OK, rojo: error o ODrive desconectado) con el motor que lo ejecuta,
 - el setpoint de cada rol: velocidad de la muñeca (0–20 rev/s) y posición de la mano (0–5 rev),
 - el botón de intercambio de motores,
+- el botón de rearme del ODrive tras una desconexión,
 - el inicio y fin de la grabación EMG Noraxon y la ingesta cloud de las sesiones guardadas,
 - el apagado seguro al cerrar: los dos motores en IDLE, la sesión EMG guardada y el relé (alimentación) apagado.
 
@@ -79,7 +80,15 @@ ssh -N -L 8000:127.0.0.1:8000 juan@rpi5-exoglove.local
 
 Por defecto el rol **muñeca** (supinación/pronación, control en velocidad, bloque `axis0` de [odrive_config.json](control/odrive_config.json)) se ejecuta en el motor M0 (`axis0` del ODrive) y el rol **mano** (flexión/extensión, control en posición, bloque `axis1`) en M1.
 
-El botón *Swap motors (M0 ⇄ M1)* intercambia los motores: cada rol conserva su configuración, su setpoint y sus comandos BLE, y solo cambia el motor físico que lo ejecuta. Sirve para probar cada módulo (antebrazo/muñeca o mano) por separado cuando solo hay un motor disponible o cableado.
+El botón *Swap motors (M0 ⇄ M1)* intercambia los motores: cada rol conserva su configuración de control, su setpoint y sus comandos BLE, y solo cambia el motor físico que lo ejecuta.
+
+Cada bloque de [odrive_config.json](control/odrive_config.json) mezcla dos tipos de parámetros, y el intercambio los trata de forma distinta:
+
+| Parámetros | Bloques del JSON | Con el intercambio |
+|---|---|---|
+| Calibración del motor físico | `motor.config` (pares de polos, corriente y tensión de calibración…) y `encoder.config` (`cpr`, `calib_scan_distance`…) | **No se mueven**: `axisN` recibe siempre los del bloque `axisN`, porque describen el motor conectado a esa salida |
+| Control del rol | `controller.config` (`kp`, `kv`, `ki`, `vel_limit`, `control_mode`, `input_mode`, `vel_ramp_rate`) | **Siguen al rol**: tras el intercambio, M1 recibe los del bloque `axis0` (muñeca) y M0 los del bloque `axis1` (mano) |
+ Sirve para probar cada módulo (antebrazo/muñeca o mano) por separado cuando solo hay un motor disponible o cableado.
 
 Al pulsarlo:
 1. los dos motores se ponen a velocidad 0 y en IDLE, y dejan de aceptar comandos BLE;
@@ -87,6 +96,23 @@ Al pulsarlo:
 3. se repite la **secuencia de calibración completa** de los dos roles (unos 32 s por motor).
 
 El botón está desactivado mientras hay una calibración en curso, incluida la del arranque. Si un motor no está conectado, su rol queda en ERROR y el otro funciona con normalidad. La asignación no se guarda: cada arranque vuelve a muñeca→M0 y mano→M1.
+
+#### Desconexión y rearme del ODrive
+
+Si el ODrive desaparece durante el funcionamiento, porque se ha quitado el USB o se ha cortado su alimentación (por ejemplo con el botón del relé al detectar vibración en un motor), la app:
+1. lo detecta en menos de un segundo: lee `vbus_voltage` cada 0,5 s y también reconoce el error `Device <serie> disconnected` en cualquier acceso (comandos BLE, watchdog, calibración);
+2. separa los dos roles de sus motores, los marca como `DISCONNECTED` (rojo) e interrumpe la calibración que estuviera en curso, incluida la de un intercambio;
+3. **apaga el relé** por seguridad: sin USB el ODrive mantendría el último comando;
+4. muestra *ODrive: disconnected (power cut) - re-arm needed* y activa el botón *Re-arm ODrive*. El servidor BLE y el watchdog siguen funcionando.
+
+El rearme **es siempre manual**: la app nunca vuelve a alimentar la placa por sí sola, porque el corte puede haberse hecho por seguridad. Antes de pulsar el botón hay que resolver la causa del corte y dejar el guante en una posición segura. Al pulsarlo, y tras confirmarlo:
+1. los motores pasan a IDLE, si la placa sigue conectada;
+2. el relé se apaga 3 s y se vuelve a encender;
+3. la app espera al ODrive en el USB durante 30 s como máximo;
+4. se repite la configuración y la **calibración completa** de los dos roles, manteniendo la asignación de motores actual (también si estaban intercambiados);
+5. el ciclo normal continúa: los comandos BLE del mando vuelven a mover los motores y el intercambio vuelve a estar disponible.
+
+Si el ODrive no aparece, se indica en el estado y el rearme se puede repetir. El botón también sirve si el ODrive no se encontró al arrancar: la búsqueda inicial ya no espera indefinidamente, sino 30 s. Sin relé disponible, el rearme solo busca la placa y hay que alimentarla a mano. El rearme y el intercambio no se pueden pedir mientras hay una calibración en curso.
 
 #### Uso desde el portátil por SSH (Pi sin monitor)
 
@@ -118,6 +144,7 @@ API JSON (los `POST` exigen `Content-Type: application/json`; responden `{"ok": 
 | `GET /api/state` | Estado completo (roles, motores, calibración, EMG, ingesta, registro) |
 | `POST /api/setpoint` | `{"role": "wrist" \| "hand", "value": número}` (se limita al rango del rol) |
 | `POST /api/swap` | Intercambiar motores y recalibrar |
+| `POST /api/rearm` | Rearmar el ODrive: ciclo de alimentación con el relé, reconexión y calibración completa |
 | `POST /api/emg/start` · `POST /api/emg/stop` | Iniciar / finalizar la grabación EMG |
 | `POST /api/ingest` | Subir a la nube las sesiones EMG guardadas |
 
@@ -191,11 +218,12 @@ Los tests automáticos no necesitan el hardware: sustituyen el ODrive, el BLE y 
 | Suite | Qué verifica |
 |---|---|
 | [control/tests/test_noraxon_*.py](control/tests/) | Registro EMG Noraxon contra un servidor MR4 simulado |
-| [control/tests/test_motor_swap.py](control/tests/test_motor_swap.py) | Intercambio de motores: la configuración y los comandos BLE siguen al rol, recalibración completa, caso de un solo motor, peticiones concurrentes y apagado |
+| [control/tests/test_motor_swap.py](control/tests/test_motor_swap.py) | Intercambio de motores: la configuración de control y los comandos BLE siguen al rol, la calibración de cada motor se queda en su salida, recalibración completa, caso de un solo motor, peticiones concurrentes y apagado |
+| [control/tests/test_odrive_rearm.py](control/tests/test_odrive_rearm.py) | Desconexión del ODrive (USB o alimentación): detección, corte del relé, interrupción de la calibración, BLE y watchdog sin fallos; rearme con ciclo del relé, reconexión, recalibración con la asignación actual, reintento y apagado durante el rearme |
 | [control/tests/test_exoglove_core.py](control/tests/test_exoglove_core.py) | Resto del controlador: setpoints, estado para las interfaces, watchdog, EMG, ingesta y relé |
 | [control/tests/test_relay_ctrl.py](control/tests/test_relay_ctrl.py) | Búsqueda del gpiochip de los 40 pines por su etiqueta (p. ej. `gpiochip15` en la Pi 5), `EXOGLOVE_GPIOCHIP`, uso de ese chip también con el gpiozero de Raspberry Pi OS (que ignora el chip indicado), carga de lgpio desde un directorio de trabajo sin escritura (servicio) y errores claros en vez de caer a RPi.GPIO |
 | [control/tests/test_tk_interface.py](control/tests/test_tk_interface.py) | Ventana Tkinter sobre el controlador (necesita pantalla; sin ella se omite en local) |
-| [frontend/tests/test_web_app.py](frontend/tests/test_web_app.py) | Interfaz web: página, API, validación de datos y comando del túnel SSH |
+| [frontend/tests/test_web_app.py](frontend/tests/test_web_app.py) | Interfaz web: página, API (incluido el rearme), validación de datos y comando del túnel SSH |
 
 Ejecución local (Python 3.10, como el entorno `exoglove`):
 ```bash

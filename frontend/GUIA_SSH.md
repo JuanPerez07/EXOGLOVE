@@ -132,10 +132,11 @@ python frontend/app.py [--noraxon-ip IP] [--noraxon-port PUERTO] [--port PUERTO]
 ## 5. Qué se ve en la interfaz
 
 - **Status**: último mensaje de estado, conexión con el ODrive, calibración en curso y último comando BLE recibido.
-- **Motors**: un panel por rol (Wrist / Hand) con el motor que lo ejecuta (M0 o M1), su indicador (amarillo: inicializando/calibrando, verde: OK, rojo: error) y su setpoint:
+- **Motors**: un panel por rol (Wrist / Hand) con el motor que lo ejecuta (M0 o M1), su indicador (amarillo: inicializando/calibrando, verde: OK, rojo: error o `DISCONNECTED`) y su setpoint:
   - muñeca: velocidad, 0–20 rev/s;
   - mano: posición, 0–5 rev.
-- **Swap motors (M0 ⇄ M1)**: intercambia qué motor ejecuta cada rol. Para los dos motores y repite la calibración completa (unos 32 s por motor). Está desactivado mientras se calibra.
+- **Swap motors (M0 ⇄ M1)**: intercambia qué motor ejecuta cada rol. Para los dos motores y repite la calibración completa (unos 32 s por motor). Está desactivado mientras se calibra. La calibración de cada motor (`motor`/`encoder` del JSON) se queda en su salida; solo se mueve el control (`controller`).
+- **Re-arm ODrive**, en la tarjeta *Status*: tras quitar el USB o cortar la alimentación del ODrive, apaga el relé 3 s, lo vuelve a encender, espera a la placa y repite la calibración completa con la asignación actual. Pide confirmación y está desactivado mientras se calibra.
 - **Noraxon EMG register**: iniciar/finalizar la grabación EMG y *Ingesta cloud* de las sesiones guardadas.
 - **Event log**: últimos 50 mensajes de estado con su hora.
 
@@ -154,10 +155,12 @@ Al arrancar, la app busca el ODrive y calibra los dos motores (unos 64 s). Duran
 | `Address already in use` al arrancar la app (en la Pi) | Ya hay una instancia en marcha (normalmente `exoglove.service`). Usa esa (solo abre el túnel) o párala con `sudo systemctl stop exoglove.service`. No arranques otra en `--port 8001`: las dos pelearían por el ODrive y el relé |
 | `channel 2: open failed: connect failed` en la terminal del túnel | El túnel funciona pero la app no está escuchando en la Pi: arráncala (o revisa si se cerró por un error) |
 | `ssh: Could not resolve hostname rpi5-exoglove.local` | El portátil no resuelve el nombre mDNS. Usa la IP de la Pi (`hostname -I` en la Pi) o instala `avahi-daemon` en el portátil |
-| Estado `Error ODrive: …` | El ODrive no está conectado por USB, no tiene alimentación (relé) o el usuario no tiene permisos USB. Revisa el cable y los grupos del paso 1.4, y reinicia la app |
+| Estado `Error ODrive: …` | El ODrive no está conectado por USB, no tiene alimentación (relé) o el usuario no tiene permisos USB. Revisa el cable y los grupos del paso 1.4 y pulsa **Re-arm ODrive** (o reinicia la app) |
 | `WARNING: RELAY not avalaible` | La línea anterior del event log (`Relay error: …`) da la causa. `GPIO busy`: otra instancia ya usa los pines (normalmente `exoglove.service`; no lances `app.py` a mano a la vez, ver también `Address already in use`). `no gpiochip for the 40-pin header (found: …)`: no se encontró el chip de los pines por su etiqueta (`pinctrl-rp1` en la Pi 5, ver `gpiodetect`); si aparece `<Permission denied>`, añade el usuario al grupo `gpio` y vuelve a entrar; si la etiqueta es otra, fija el chip con `EXOGLOVE_GPIOCHIP=<n>` (en el servicio, en `/opt/exoglove/shared/.env`). `lgpio not available`: instala `python3-lgpio` con apt y crea el entorno con `--system-site-packages` (paso 1.3). `cannot open /dev/gpiochipN with lgpio`: revisa permisos y que ese chip sea el de `gpiodetect`. `cannot load lgpio (LG_WD=…)` con `.lgd-nfy`: lgpio no pudo crear su fichero de notificaciones; la app usa `/tmp/exoglove-lgpio-<uid>`, así que revisa que `/tmp` admita escritura o fija otra carpeta con `LG_WD=<carpeta>`. La alimentación del ODrive puede estar apagada |
 | El relé no se activa o el botón no responde con el servicio como **única** instancia | Revisa el cableado: relé en **GPIO4** (pin físico 7) y botón en **GPIO17** (pin físico 11) contra GND. El botón estaba antes en GPIO3, que es SCL del bus I2C (activo por defecto) y bloqueaba el control del relé; si el montaje sigue usando el pin 5, muévelo al pin 11. Comprueba el estado de los pines con `pinctrl get 4,17` |
 | `Error BLE: …` o `No Bluetooth adapter found` | Bluetooth apagado o sin permisos: `sudo systemctl status bluetooth` y grupo `bluetooth` |
+| `ODrive disconnected (…): power cut for safety` y los dos roles en `DISCONNECTED` | Se perdió el ODrive (USB quitado o alimentación cortada). La app ya ha apagado el relé. Resuelve la causa (p. ej. vibración de un motor), deja el guante en posición segura y pulsa **Re-arm ODrive** |
+| `Error re-arming ODrive: ODrive not found after 30 s` | La placa no volvió a aparecer en el USB: revisa el cable USB, la fuente y el relé, y repite el rearme |
 | Un rol queda en rojo tras calibrar | Su motor no está cableado o la calibración falló. Si solo tienes un motor, usa **Swap motors** para que ese motor ejecute el otro rol |
 | Al cerrar la terminal de golpe los motores siguen activos | Sin `-t` (opción rápida) o si se corta la conexión, la app puede no recibir `Ctrl+C`. Vuelve a entrar y para el proceso: `pkill -INT -f frontend/app.py` (hace el apagado seguro) |
 
