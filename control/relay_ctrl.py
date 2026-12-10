@@ -84,6 +84,42 @@ def import_lgpio():
         os.chdir(cwd)
 
 
+def gpiochip_open_diagnostics(chip):
+    """Why lgpio could not open /dev/gpiochipN: it hides the errno, so retry the same open.
+
+    lgpio opens the device with O_RDWR and only reports "can not open gpiochip".
+    """
+    path = f"/dev/gpiochip{chip}"
+    try:
+        os.close(os.open(path, os.O_RDWR | os.O_CLOEXEC))
+        result = "O_RDWR open OK now"
+    except OSError as e:
+        result = f"O_RDWR open: {e.strerror or e}"
+    groups = ",".join(str(g) for g in os.getgroups())
+    return f"{result}; uid={os.getuid()} gid={os.getgid()} groups={groups}"
+
+
+def header_lgpio_factory(chip):
+    """gpiozero LGPIOFactory that really uses /dev/gpiochip<chip>.
+
+    The gpiozero of Raspberry Pi OS (python3-gpiozero, used by the service because its
+    virtual environment has --system-site-packages) ignores the chip argument and only
+    tries gpiochip4 or gpiochip0. The PyPI version honours it. Open the chip here, as
+    LGPIOFactory.__init__ does, so both versions use the header chip.
+    """
+    import lgpio
+    from gpiozero.pins.lgpio import LGPIOFactory, LGPIOPin
+
+    class HeaderChipLGPIOFactory(LGPIOFactory):
+        def __init__(self, chip):
+            super(LGPIOFactory, self).__init__()  # LocalPiFactory setup, skipping the chip choice
+            self._handle = lgpio.gpiochip_open(chip)
+            self._chip = chip
+            self.pin_class = LGPIOPin
+
+    return HeaderChipLGPIOFactory(chip)
+
+
 def default_pin_factory():
     """lgpio factory bound to the header gpiochip.
 
@@ -100,16 +136,17 @@ def default_pin_factory():
                            "set EXOGLOVE_GPIOCHIP=<n> (see gpiodetect)")
     try:
         import_lgpio()
-        from gpiozero.pins.lgpio import LGPIOFactory
+        from gpiozero.pins.lgpio import LGPIOFactory  # noqa: F401 (checks that it exists)
     except ImportError as e:
         raise RuntimeError(f"lgpio not available ({e}): install python3-lgpio and create the "
                            "virtual environment with --system-site-packages") from e
     except Exception as e:
         raise RuntimeError(f"cannot load lgpio (LG_WD={os.environ.get('LG_WD')}): {e}") from e
     try:
-        factory = LGPIOFactory(chip=chip)
+        factory = header_lgpio_factory(chip)
     except Exception as e:
-        raise RuntimeError(f"cannot open /dev/gpiochip{chip} with lgpio: {e}") from e
+        raise RuntimeError(f"cannot open /dev/gpiochip{chip} with lgpio: {e} "
+                           f"({gpiochip_open_diagnostics(chip)})") from e
     print(f"Relay and button on /dev/gpiochip{chip}")
     return factory
 
