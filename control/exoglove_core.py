@@ -94,6 +94,7 @@ class ExogloveController:
             self.relay = relay_factory()
         except Exception as e:
             print(f"Relay not working due to exception {e}")
+            self.update_status(f"Relay error: {e}")
             self.update_status("WARNING: RELAY not avalaible -> power supply may be off")
             self.relay = None
 
