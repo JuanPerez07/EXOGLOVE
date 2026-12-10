@@ -4,9 +4,11 @@ Relay class to control using gpiozero on Raspberry Pi.
 Supports active-low relay modules (most common).
 """
 import glob
+import importlib
 import os
 import re
 import struct
+import tempfile
 
 from gpiozero import Button, OutputDevice
 from signal import pause
@@ -58,6 +60,30 @@ def find_header_gpiochip():
     return None
 
 
+def lgpio_workdir():
+    """Private, writable directory for lgpio's notification FIFOs (.lgd-nfyN)."""
+    path = os.path.join(tempfile.gettempdir(), f"exoglove-lgpio-{os.getuid()}")
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    return path
+
+
+def import_lgpio():
+    """Import lgpio so that it works from a read-only working directory.
+
+    On import, lgpio creates a FIFO (.lgd-nfyN) in $LG_WD, or in the current directory
+    if LG_WD is not set, and chdirs the whole process there. The service runs in
+    /opt/exoglove/current/control, which the app user cannot write, so the import failed
+    with "No such file or directory: '.lgd-nfy-3'". Point LG_WD to a private writable
+    directory and restore the working directory afterwards.
+    """
+    os.environ.setdefault("LG_WD", lgpio_workdir())
+    cwd = os.getcwd()
+    try:
+        return importlib.import_module("lgpio")
+    finally:
+        os.chdir(cwd)
+
+
 def default_pin_factory():
     """lgpio factory bound to the header gpiochip.
 
@@ -73,11 +99,15 @@ def default_pin_factory():
         raise RuntimeError(f"no gpiochip for the 40-pin header (found: {found}); "
                            "set EXOGLOVE_GPIOCHIP=<n> (see gpiodetect)")
     try:
+        import_lgpio()
         from gpiozero.pins.lgpio import LGPIOFactory
-        factory = LGPIOFactory(chip=chip)
     except ImportError as e:
         raise RuntimeError(f"lgpio not available ({e}): install python3-lgpio and create the "
                            "virtual environment with --system-site-packages") from e
+    except Exception as e:
+        raise RuntimeError(f"cannot load lgpio (LG_WD={os.environ.get('LG_WD')}): {e}") from e
+    try:
+        factory = LGPIOFactory(chip=chip)
     except Exception as e:
         raise RuntimeError(f"cannot open /dev/gpiochip{chip} with lgpio: {e}") from e
     print(f"Relay and button on /dev/gpiochip{chip}")

@@ -7,6 +7,7 @@ relay_ctrl is loaded from its file with fake gpiozero modules, because the other
 replace the whole module with a stub (hardware_fakes.install_hardware_stubs).
 """
 import importlib.util
+import os
 import struct
 import sys
 import types
@@ -29,8 +30,10 @@ def relay_ctrl(monkeypatch):
     for name, module in {"gpiozero": gpiozero, "gpiozero.pins": types.ModuleType("gpiozero.pins"),
                          "gpiozero.pins.lgpio": lgpio_pins}.items():
         monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setitem(sys.modules, "lgpio", types.ModuleType("lgpio"))
     monkeypatch.delenv("EXOGLOVE_GPIOCHIP", raising=False)
     monkeypatch.delenv("GPIOZERO_PIN_FACTORY", raising=False)
+    monkeypatch.delenv("LG_WD", raising=False)
 
     spec = importlib.util.spec_from_file_location("relay_ctrl_under_test", RELAY_CTRL)
     module = importlib.util.module_from_spec(spec)
@@ -117,3 +120,43 @@ def test_gpiozero_pin_factory_variable_keeps_gpiozero_choice(relay_ctrl, monkeyp
     monkeypatch.setenv("GPIOZERO_PIN_FACTORY", "mock")
     relay_ctrl.RelayControl()
     assert relay_ctrl.OutputDevice.call_args.kwargs["pin_factory"] is None
+
+
+def test_lgpio_is_imported_with_a_private_writable_workdir(relay_ctrl, monkeypatch, tmp_path):
+    # lgpio creates its .lgd-nfyN FIFO in $LG_WD on import and chdirs the process there;
+    # the service working directory (/opt/exoglove/current/control) is not writable
+    monkeypatch.setattr(relay_ctrl.tempfile, "gettempdir", lambda: str(tmp_path))
+    service_dir = tmp_path / "control"
+    service_dir.mkdir()
+    monkeypatch.chdir(service_dir)
+
+    def fake_lgpio_import(name):
+        workdir = os.environ["LG_WD"]
+        (Path(workdir) / ".lgd-nfy0").write_bytes(b"")
+        os.chdir(workdir)
+        return types.ModuleType(name)
+    monkeypatch.setattr(relay_ctrl.importlib, "import_module", fake_lgpio_import)
+
+    relay_ctrl.import_lgpio()
+
+    workdir = Path(os.environ["LG_WD"])
+    assert workdir.parent == tmp_path and workdir.name.startswith("exoglove-lgpio-")
+    assert (workdir / ".lgd-nfy0").exists()
+    assert os.stat(workdir).st_mode & 0o777 == 0o700
+    assert Path.cwd() == service_dir  # working directory restored
+
+
+def test_lg_wd_already_set_is_respected(relay_ctrl, monkeypatch, tmp_path):
+    monkeypatch.setenv("LG_WD", str(tmp_path))
+    monkeypatch.setattr(relay_ctrl.importlib, "import_module", lambda name: types.ModuleType(name))
+    relay_ctrl.import_lgpio()
+    assert os.environ["LG_WD"] == str(tmp_path)
+
+
+def test_lgpio_load_error_is_reported_with_its_workdir(relay_ctrl, monkeypatch):
+    fake_chips(monkeypatch, relay_ctrl, PI5_CHIPS)
+    monkeypatch.setenv("LG_WD", "/read-only")
+    error = FileNotFoundError(2, "No such file or directory", ".lgd-nfy-3")
+    monkeypatch.setattr(relay_ctrl.importlib, "import_module", mock.Mock(side_effect=error))
+    with pytest.raises(RuntimeError, match=r"cannot load lgpio \(LG_WD=/read-only\).*lgd-nfy-3"):
+        relay_ctrl.RelayControl()

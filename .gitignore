@@ -13,3 +13,5 @@ vision/vision_env
 vision/params
 vision/test/fingerFlexion/scaled_images/*
 __pycache__/
+# lgpio notification FIFOs (if run with an old version from the repo directory)
+.lgd-nfy*
