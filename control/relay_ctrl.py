@@ -6,6 +6,7 @@ Supports active-low relay modules (most common).
 import glob
 import os
 import re
+import struct
 
 from gpiozero import Button, OutputDevice
 from signal import pause
@@ -13,43 +14,74 @@ from signal import pause
 # Labels of the gpiochip that drives the 40-pin header (Pi 5: RP1; Pi 4 and older: SoC).
 HEADER_CHIP_LABELS = ("pinctrl-rp1", "pinctrl-bcm2712", "pinctrl-bcm2711", "pinctrl-bcm2835")
 
+# Linux GPIO uAPI: struct gpiochip_info {char name[32]; char label[32]; __u32 lines;}
+_CHIPINFO_FORMAT = "32s32sI"
+GPIO_GET_CHIPINFO_IOCTL = (2 << 30) | (struct.calcsize(_CHIPINFO_FORMAT) << 16) | (0xB4 << 8) | 0x01
+
+
+def gpiochip_label(path):
+    """Label of a /dev/gpiochipN device, read with the kernel ioctl (same as gpiodetect)."""
+    import fcntl
+    with open(path, "rb", buffering=0) as dev:
+        info = fcntl.ioctl(dev.fileno(), GPIO_GET_CHIPINFO_IOCTL, bytes(struct.calcsize(_CHIPINFO_FORMAT)))
+    return struct.unpack(_CHIPINFO_FORMAT, info)[1].split(b"\0", 1)[0].decode()
+
+
+def list_gpiochips():
+    """[(chip number, label or error text)] of every /dev/gpiochipN, sorted by number."""
+    chips = []
+    for path in glob.glob("/dev/gpiochip*"):
+        match = re.search(r"gpiochip(\d+)$", path)
+        if not match:
+            continue
+        try:
+            label = gpiochip_label(path)
+        except OSError as e:
+            label = f"<{e.strerror or e}>"
+        chips.append((int(match.group(1)), label))
+    return sorted(chips)
+
 
 def find_header_gpiochip():
-    """Return the number of the gpiochip that drives the 40-pin header, or None.
+    """Number of the gpiochip that drives the 40-pin header, or None.
 
     gpiozero only tries /dev/gpiochip4 (Pi 5) and /dev/gpiochip0, but the kernel can
     number the chips differently (e.g. gpiochip11..15), so look for it by its label.
     The EXOGLOVE_GPIOCHIP environment variable forces a chip number.
     """
-    forced = os.environ.get("EXOGLOVE_GPIOCHIP")
+    forced = os.environ.get("EXOGLOVE_GPIOCHIP", "").strip()
     if forced:
         return int(forced)
-    try:
-        import lgpio
-    except ImportError:
-        return None
-    chips = sorted(int(re.search(r"(\d+)$", path).group(1)) for path in glob.glob("/dev/gpiochip*"))
-    for chip in chips:
-        try:
-            handle = lgpio.gpiochip_open(chip)
-        except lgpio.error:
-            continue
-        try:
-            label = lgpio.gpio_get_chip_info(handle)[3]
-        finally:
-            lgpio.gpiochip_close(handle)
+    for chip, label in list_gpiochips():
         if label in HEADER_CHIP_LABELS:
             return chip
     return None
 
 
 def default_pin_factory():
-    """lgpio factory bound to the header gpiochip; None lets gpiozero pick its default."""
+    """lgpio factory bound to the header gpiochip.
+
+    Returns None (gpiozero's own choice) only when GPIOZERO_PIN_FACTORY is set, e.g. the
+    mock factory for development. Otherwise it raises a clear error instead of letting
+    gpiozero fall back to RPi.GPIO, which does not work on the Pi 5.
+    """
+    if os.environ.get("GPIOZERO_PIN_FACTORY"):
+        return None
     chip = find_header_gpiochip()
     if chip is None:
-        return None
-    from gpiozero.pins.lgpio import LGPIOFactory
-    return LGPIOFactory(chip=chip)
+        found = ", ".join(f"gpiochip{n} [{label}]" for n, label in list_gpiochips()) or "none"
+        raise RuntimeError(f"no gpiochip for the 40-pin header (found: {found}); "
+                           "set EXOGLOVE_GPIOCHIP=<n> (see gpiodetect)")
+    try:
+        from gpiozero.pins.lgpio import LGPIOFactory
+        factory = LGPIOFactory(chip=chip)
+    except ImportError as e:
+        raise RuntimeError(f"lgpio not available ({e}): install python3-lgpio and create the "
+                           "virtual environment with --system-site-packages") from e
+    except Exception as e:
+        raise RuntimeError(f"cannot open /dev/gpiochip{chip} with lgpio: {e}") from e
+    print(f"Relay and button on /dev/gpiochip{chip}")
+    return factory
 
 
 class RelayControl:
