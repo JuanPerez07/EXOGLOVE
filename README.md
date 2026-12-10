@@ -158,8 +158,8 @@ Se recomienda crear un entorno virtual e instalar las dependencias desde [requir
 
 1. Crear un entorno virtual:
    ```bash
-   python3 -m venv exoglove_env
-   source exoglove_env/bin/activate
+   python3 -m venv --system-site-packages exoglove
+   source exoglove/bin/activate
       ```
 2. Instalar dependencias:
    ```bash
