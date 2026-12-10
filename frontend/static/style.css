@@ -139,3 +139,13 @@ main {
 }
 .log li { padding: 0.15rem 0; border-bottom: 1px dashed var(--border); }
 .log time { color: var(--muted); margin-right: 0.6rem; }
+
+.actions.rearm { align-items: center; margin-top: 0.75rem; }
+.actions.rearm .hint { margin: 0; }
+
+.manual-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.6rem; }
+.manual-head .hint { margin: 0; }
+.manual-buttons { display: flex; gap: 0.5rem; margin-top: 0.6rem; }
+.btn-command { flex: 1; touch-action: none; user-select: none; -webkit-user-select: none; }
+.btn-command.held { filter: brightness(0.8); box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.35); }
+.btn-stop { background: var(--error); border-color: var(--error); }

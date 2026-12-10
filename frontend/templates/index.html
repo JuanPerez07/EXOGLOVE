@@ -21,6 +21,13 @@
         <span id="calib-badge" class="pill pill-warn" hidden>Calibrating…</span>
         <span id="ble-badge" class="pill pill-neutral">BLE: no command yet</span>
       </div>
+      <div class="actions rearm">
+        <button id="rearm-btn" class="btn" disabled
+                title="Power cycle the ODrive with the relay, reconnect it and re-run the full calibration">
+          Re-arm ODrive
+        </button>
+        <span class="hint">After a USB disconnection or a power cut: powers the board again through the relay and restarts the normal cycle.</span>
+      </div>
     </section>
 
     <section class="card">
@@ -32,6 +39,10 @@
         </button>
       </div>
       <p class="hint">Each role keeps its own configuration, setpoint and BLE commands; the swap only changes the motor it runs on.</p>
+      <div class="manual-head">
+        <span class="hint">Manual commands: <strong>hold</strong> a button to send the same command as the physical interface (BLE master); releasing it stops the motor.</span>
+        <button id="stop-btn" class="btn btn-stop" title="Send 0000: both motors stopped">STOP (0000)</button>
+      </div>
       <div id="roles" class="roles"><!-- filled by app.js --></div>
     </section>
 
@@ -63,10 +74,11 @@
         <input type="range" class="slider" step="0.05">
       </label>
       <div class="slider-value"></div>
+      <div class="manual-buttons" role="group" aria-label="Manual commands"></div>
     </article>
   </template>
 
-  <script>window.EXOGLOVE_POLL_MS = {{ poll_ms }};</script>
+  <script>window.EXOGLOVE_POLL_MS = {{ poll_ms }}; window.EXOGLOVE_REPEAT_MS = {{ repeat_ms }};</script>
   <script src="{{ url_for('static', filename='app.js') }}"></script>
 </body>
 </html>

@@ -2,11 +2,12 @@
 #include <U8g2lib.h>
 #include <Wire.h>
 
-// button pins
-#define PIN_RS_CLOSE 6 // D6
-#define PIN_RS_OPEN 5 // D5
-#define PIN_RS_PRON 4 // D4
-#define PIN_RS_SUP 3 // D3
+// button pins (left to right on the panel: ENABLE, wrist PRON/SUP, hand OPEN/CLOSE)
+// the two buttons next to ENABLE drive the wrist and the two rightmost ones drive the hand
+#define PIN_RS_PRON 5 // D5
+#define PIN_RS_SUP 6 // D6
+#define PIN_RS_OPEN 4 // D4
+#define PIN_RS_CLOSE 3 // D3
 #define PIN_RS_ENABLE 2 // D2
 
 #define FREQ_DATASEND 250 // send data each 250 ms
@@ -20,7 +21,7 @@ BLECharacteristic txCharacteristic("6E400002-B5A3-F393-E0A9-E50E24DCCA9E", BLEWr
 // initialize the display (check I2C address)
 U8G2_SSD1306_128X64_NONAME_F_HW_I2C display(U8G2_R0, /*reset*/ U8X8_PIN_NONE);
 
-// array of button pins
+// array of button pins, in the bit order of the BLE command (CLOSE, OPEN, PRON, SUP)
 const int button_pins[MAX_BUTTONS] = {PIN_RS_CLOSE, PIN_RS_OPEN, PIN_RS_PRON, PIN_RS_SUP, PIN_RS_ENABLE};
 
 // ---------- FUNCIONES DE PANTALLA ----------
@@ -64,12 +65,13 @@ void updateDisplayAction(String command, bool waitingForComms) {
   display.setFont(u8g2_font_8x13B_tr);  
   display.drawStr(64 - (display.getStrWidth("ACTIONS") / 2), 10, "ACTIONS");
   
+  // columns follow the panel: STOP (ENABLE), wrist (PRN, SUP), hand (OPN, CLS)
   display.setFont(u8g2_font_6x13B_tr);
   display.drawStr(5, 30, "STOP");
-  display.drawStr(32, 30, "OPN");
-  display.drawStr(56, 30, "CLS");
-  display.drawStr(80, 30, "PRN");
-  display.drawStr(104, 30, "SUP");
+  display.drawStr(32, 30, "PRN");
+  display.drawStr(56, 30, "SUP");
+  display.drawStr(80, 30, "OPN");
+  display.drawStr(104, 30, "CLS");
 
   display.setFont(u8g2_font_8x13B_tr);  
   String stop = waitingForComms ? "1" : "0";
@@ -79,10 +81,10 @@ void updateDisplayAction(String command, bool waitingForComms) {
   String supi = String(command[3]);
 
   display.drawStr(8, 50, stop.c_str());
-  display.drawStr(32, 50, open.c_str());
-  display.drawStr(56, 50, close.c_str());
-  display.drawStr(80, 50, pron.c_str());
-  display.drawStr(104, 50, supi.c_str());
+  display.drawStr(32, 50, pron.c_str());
+  display.drawStr(56, 50, supi.c_str());
+  display.drawStr(80, 50, open.c_str());
+  display.drawStr(104, 50, close.c_str());
 
   display.sendBuffer();  
 }

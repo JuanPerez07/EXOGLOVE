@@ -71,8 +71,9 @@ def test_concurrent_setpoint_updates_are_consistent(controller):
 # --- state snapshot ---------------------------------------------------------------
 def test_snapshot_is_json_serializable_and_complete(controller):
     state = json.loads(json.dumps(controller.snapshot()))
-    assert set(state) >= {"status", "log", "roles", "motors_swapped", "odrive_connected", "calibrating",
-                          "swap_available", "emg", "ingest", "last_ble_msg"}
+    assert set(state) >= {"status", "log", "roles", "motors_swapped", "odrive_connected", "odrive_lost",
+                          "calibrating", "rearming", "swap_available", "rearm_available", "emg", "ingest",
+                          "last_ble_msg"}
     wrist, hand = state["roles"]
     assert (wrist["role"], wrist["motor"], wrist["mode"], wrist["unit"]) == ("wrist", "M0", "velocity", "rev/s")
     assert (hand["role"], hand["motor"], hand["mode"], hand["unit"]) == ("hand", "M1", "position", "rev")
