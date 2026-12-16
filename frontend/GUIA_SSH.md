@@ -131,17 +131,19 @@ python frontend/app.py [--noraxon-ip IP] [--noraxon-port PUERTO] [--port PUERTO]
 
 ## 5. Qué se ve en la interfaz
 
-- **Status**: último mensaje de estado, conexión con el ODrive, calibración en curso y último comando BLE recibido.
-- **Motors**: un panel por rol (Wrist / Hand) con el motor que lo ejecuta (M0 o M1), su indicador (amarillo: inicializando/calibrando, verde: OK, rojo: error o `DISCONNECTED`) y su setpoint:
+La página sigue el estilo de un panel HMI/SCADA: fondo gris neutro, color solo para estados y alarmas, y zonas fijas. En pantallas anchas hay tres columnas; por debajo de 1100 px el log pasa abajo, y en móvil todo queda en una columna.
+
+- **Barra de título**: identificación del puesto, indicador **Pi link OK / Pi link lost** (si el navegador llega a la Pi; con *lost* los botones se desactivan hasta que vuelva la conexión) y reloj local.
+- **STATUS** (banda superior): último mensaje de estado.
+- **System** (columna izquierda): pilotos de conexión con el ODrive (rojo intermitente si se ha perdido), secuencia (calibrando / rearmando), último comando recibido y su origen (BLE o interfaz) y asignación rol → motor. Debajo, los botones:
+  - **Re-arm ODrive**: tras quitar el USB o cortar la alimentación del ODrive, apaga el relé 3 s, lo vuelve a encender, espera a la placa y repite la calibración completa con la asignación actual. Pide confirmación y está desactivado mientras se calibra.
+  - **Swap motors (M0 ⇄ M1)**: intercambia qué motor ejecuta cada rol. Para los dos motores y repite la calibración completa (unos 32 s por motor). Está desactivado mientras se calibra. La calibración de cada motor (`motor`/`encoder` del JSON) se queda en su salida; solo se mueve el control (`controller`).
+- **Acquisition** (columna izquierda): grupo **Noraxon EMG register** con su piloto de grabación y los botones iniciar/finalizar, y grupo **Cloud** con *Ingesta cloud* de las sesiones guardadas.
+- **Motors** (centro): un faceplate por rol (Wrist / Hand) con el motor que lo ejecuta (M0 o M1), su piloto (amarillo: inicializando/calibrando, verde: OK, rojo intermitente: error o `DISCONNECTED`), la lectura del setpoint con barra y el slider:
   - muñeca: velocidad, 0–20 rev/s;
   - mano: posición, 0–5 rev.
-- **Swap motors (M0 ⇄ M1)**: intercambia qué motor ejecuta cada rol. Para los dos motores y repite la calibración completa (unos 32 s por motor). Está desactivado mientras se calibra. La calibración de cada motor (`motor`/`encoder` del JSON) se queda en su salida; solo se mueve el control (`controller`).
-- **Re-arm ODrive**, en la tarjeta *Status*: tras quitar el USB o cortar la alimentación del ODrive, apaga el relé 3 s, lo vuelve a encender, espera a la placa y repite la calibración completa con la asignación actual. Pide confirmación y está desactivado mientras se calibra.
-- **Comandos manuales**: en cada rol, los botones del mando físico (`PRN`/`SUP` para la muñeca y `OPN`/`CLS` para la mano). **Mantenlos pulsados** para mover el motor con el setpoint del slider y suéltalos para pararlo. *STOP (0000)* para los dos. Solo están activos con el motor del rol calibrado. Si el mando físico envía un comando, el mando tiene prioridad.
-- **Noraxon EMG register**: iniciar/finalizar la grabación EMG y *Ingesta cloud* de las sesiones guardadas.
-- **Event log**: últimos 50 mensajes de estado con su hora.
-
-Arriba a la derecha, la etiqueta **Connected / Disconnected** indica si el navegador llega a la Pi. Si pasa a *Disconnected*, los botones se desactivan hasta que vuelva la conexión.
+- **Comandos manuales**: en cada faceplate, los botones del mando físico (`PRN`/`SUP` para la muñeca y `OPN`/`CLS` para la mano). **Mantenlos pulsados** para mover el motor con el setpoint del slider y suéltalos para pararlo. *STOP (0000)*, en la cabecera de *Motors*, para los dos. Solo están activos con el motor del rol calibrado. Si el mando físico envía un comando, el mando tiene prioridad.
+- **Event log** (columna derecha): últimos 50 mensajes de estado con su hora, el más reciente arriba. Los errores y desconexiones se marcan en rojo y las calibraciones/rearmes en curso en ámbar.
 
 Al arrancar, la app busca el ODrive y calibra los dos motores (unos 64 s). Durante ese tiempo los indicadores están en amarillo y el botón de intercambio desactivado.
 
