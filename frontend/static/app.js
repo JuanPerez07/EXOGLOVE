@@ -106,6 +106,9 @@ function createRoleView(role) {
     title: root.querySelector(".slider-title"),
     slider: root.querySelector(".slider"),
     value: root.querySelector(".slider-value"),
+    barFill: root.querySelector(".bar-fill"),
+    barZero: root.querySelector(".bar-zero"),
+    unit: role.unit,
     commands: [],
     dragging: false,
     lastSent: 0,
@@ -116,7 +119,7 @@ function createRoleView(role) {
   view.slider.value = role.setpoint;
   view.slider.addEventListener("pointerdown", () => { view.dragging = true; });
   view.slider.addEventListener("input", () => {
-    view.value.textContent = `Current value = ${Number(view.slider.value).toFixed(2)} ${role.unit}`;
+    showSetpoint(view);
     sendSetpoint(view, false);
   });
   view.slider.addEventListener("change", () => {
@@ -135,26 +138,54 @@ function createRoleView(role) {
 }
 
 // --- rendering ---------------------------------------------------------------
-function setPill(element, text, kind) {
+function setPill(element, text, kind) { // status lamp: ok / warn / off (alarm) / neutral
   element.textContent = text;
-  element.className = `pill pill-${kind}`;
+  element.className = `ind ind-${kind}`;
+}
+
+// numeric readout and bar of the setpoint; the bar grows from 0 (or from the minimum)
+function showSetpoint(view) {
+  const min = Number(view.slider.min);
+  const max = Number(view.slider.max);
+  const value = Number(view.slider.value);
+  const position = (v) => (max > min ? ((Math.min(Math.max(v, min), max) - min) / (max - min)) * 100 : 0);
+  const origin = position(Math.min(Math.max(0, min), max));
+  const end = position(value);
+  view.value.textContent = `${value.toFixed(2)} ${view.unit}`;
+  view.barFill.style.left = `${Math.min(origin, end)}%`;
+  view.barFill.style.width = `${Math.abs(end - origin)}%`;
+  view.barZero.style.left = `calc(${origin}% - 1px)`;
+}
+
+const ALARM_WORDS = /error|fail|disconnect|lost|cut|not available|exception|timeout/i;
+const WARN_WORDS = /calibrating|re-arming|swapping|warning/i;
+
+function severity(text) {
+  if (ALARM_WORDS.test(text)) return "sev-alarm";
+  if (WARN_WORDS.test(text)) return "sev-warn";
+  return "sev-info";
 }
 
 function render(state) {
   lastState = state;
   $("status").textContent = state.status;
   if (state.odrive_connected) {
-    setPill($("odrive-badge"), "ODrive: connected", "ok");
+    setPill($("odrive-badge"), "Connected", "ok");
   } else if (state.odrive_lost) {
-    setPill($("odrive-badge"), "ODrive: disconnected (power cut) - re-arm needed", "off");
+    setPill($("odrive-badge"), "Power cut - re-arm needed", "off");
   } else {
-    setPill($("odrive-badge"), "ODrive: not connected", "off");
+    setPill($("odrive-badge"), "Not connected", "off");
   }
   $("calib-badge").hidden = !state.calibrating;
+  $("seq-idle").hidden = state.calibrating;
   $("calib-badge").textContent = state.rearming ? "Re-arming…" : "Calibrating…";
-  const source = state.last_msg_source === "UI" ? "interface" : "BLE";
-  setPill($("ble-badge"), state.last_ble_msg ? `${source}: last command ${state.last_ble_msg}` : "BLE: no command yet",
-          "neutral");
+  const source = state.last_msg_source === "UI" ? "Interface" : "BLE";
+  setPill($("ble-badge"), state.last_ble_msg ? `${source}: ${state.last_ble_msg}` : "No command yet",
+          state.last_ble_msg && state.last_ble_msg !== STOP_COMMAND ? "ok" : "neutral");
+  $("mapping").textContent = state.roles.map((r) => `${r.name}→${r.motor}`).join("  ");
+  setPill($("emg-badge"), state.emg.stopping ? "Finishing…" : state.emg.recording ? "Recording" : "Stopped",
+          state.emg.stopping ? "warn" : state.emg.recording ? "ok" : "neutral");
+  setPill($("ingest-badge"), state.ingest.running ? "Running" : "Idle", state.ingest.running ? "ok" : "neutral");
 
   for (const role of state.roles) {
     const view = roleViews[role.role] || createRoleView(role);
@@ -167,7 +198,7 @@ function render(state) {
     if (!view.dragging && document.activeElement !== view.slider) {
       view.slider.value = role.setpoint; // do not fight the user while dragging
     }
-    view.value.textContent = `Current value = ${Number(view.slider.value).toFixed(2)} ${role.unit}`;
+    showSetpoint(view);
     for (const button of view.commands) button.disabled = !role.manual_available;
   }
 
@@ -180,22 +211,24 @@ function render(state) {
   const log = $("log");
   log.replaceChildren(...state.log.slice().reverse().map((entry) => {
     const item = document.createElement("li");
+    item.className = severity(entry.text);
     const time = document.createElement("time");
     time.textContent = entry.time;
     item.append(time, document.createTextNode(entry.text));
     return item;
   }));
+  $("log-count").textContent = String(state.log.length);
 }
 
 // --- connection --------------------------------------------------------------
 function setOnline() {
-  if (!online) setPill($("connection"), "Connected", "ok");
+  if (!online) setPill($("connection"), "Pi link OK", "ok");
   online = true;
 }
 
 function setOffline() {
   online = false;
-  setPill($("connection"), "Disconnected (is the server / SSH tunnel running?)", "off");
+  setPill($("connection"), "Pi link lost (is the server / SSH tunnel running?)", "off");
   for (const id of ["swap-btn", "rearm-btn", "emg-start-btn", "emg-stop-btn", "ingest-btn"]) $(id).disabled = true;
   for (const view of Object.values(roleViews)) {
     for (const button of view.commands) button.disabled = true; // the watchdog of the Pi stops the motor
@@ -246,5 +279,11 @@ $("stop-btn").addEventListener("click", () => {
 action("emg-start-btn", "/api/emg/start");
 action("emg-stop-btn", "/api/emg/stop");
 action("ingest-btn", "/api/ingest");
+
+function tick() {
+  $("clock").textContent = new Date().toLocaleTimeString([], { hour12: false });
+}
+tick();
+setInterval(tick, 1000);
 
 poll();
